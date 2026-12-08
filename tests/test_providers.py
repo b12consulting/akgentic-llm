@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import httpx2
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import Agent, NativeOutput
+from pydantic_ai import Agent, ToolOutput
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
@@ -208,29 +208,25 @@ class TestSupportsNativeOutput:
 class TestGetOutputType:
     """Unit tests for get_output_type function (AC: 2)."""
 
-    def test_openai_wraps_with_native_output(self) -> None:
-        """OpenAI returns NativeOutput wrapper."""
-        config = ModelConfig(provider="openai", model="gpt-4o")
+    @pytest.mark.parametrize(
+        ("provider", "model"),
+        [
+            ("openai", "gpt-4o"),
+            ("azure", "gpt-4o"),
+            ("anthropic", "claude-3-5-sonnet-20241022"),
+            ("nvidia", "openai/gpt-4o-mini"),
+            ("openrouter", "google/gemini-2.5-flash"),
+        ],
+    )
+    def test_schema_enforcing_provider_wraps_with_a_strict_output_tool(
+        self, provider: str, model: str
+    ) -> None:
+        """A schema-enforcing provider answers through a strict output tool, never text."""
+        config = ModelConfig(provider=provider, model=model)  # type: ignore[arg-type]
         result = get_output_type(config, _TestModel)
-        assert isinstance(result, NativeOutput)
-
-    def test_azure_wraps_with_native_output(self) -> None:
-        """Azure returns NativeOutput wrapper."""
-        config = ModelConfig(provider="azure", model="gpt-4o")
-        result = get_output_type(config, _TestModel)
-        assert isinstance(result, NativeOutput)
-
-    def test_anthropic_wraps_with_native_output(self) -> None:
-        """Anthropic returns NativeOutput wrapper."""
-        config = ModelConfig(provider="anthropic", model="claude-3-5-sonnet-20241022")
-        result = get_output_type(config, _TestModel)
-        assert isinstance(result, NativeOutput)
-
-    def test_nvidia_openai_wraps_with_native_output(self) -> None:
-        """NVIDIA with openai/* prefix returns NativeOutput wrapper."""
-        config = ModelConfig(provider="nvidia", model="openai/gpt-4o-mini")
-        result = get_output_type(config, _TestModel)
-        assert isinstance(result, NativeOutput)
+        assert isinstance(result, ToolOutput)
+        assert result.output is _TestModel
+        assert result.strict is True
 
     def test_google_gla_returns_raw_type(self) -> None:
         """Google GLA returns raw type without wrapper."""
@@ -249,12 +245,6 @@ class TestGetOutputType:
         config = ModelConfig(provider="nvidia", model="meta/llama-3.1-70b-instruct")
         result = get_output_type(config, _TestModel)
         assert result is _TestModel
-
-    def test_openrouter_google_route_wraps_with_native_output(self) -> None:
-        """OpenRouter google/* route returns NativeOutput wrapper."""
-        config = ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
-        result = get_output_type(config, _TestModel)
-        assert isinstance(result, NativeOutput)
 
     def test_openrouter_deepseek_route_returns_raw_type(self) -> None:
         """OpenRouter deepseek/* route returns raw type."""

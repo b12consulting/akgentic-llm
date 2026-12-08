@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 import httpx2
 from pydantic import BaseModel, ValidationError
-from pydantic_ai import NativeOutput
+from pydantic_ai import ToolOutput
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.retries import AsyncHTTPX2TenacityTransport, RetryConfig, wait_retry_after
@@ -186,17 +186,22 @@ class _ReturnFinalStatus(_WrappingTransport):
 
 def get_output_type[T](
     config: ModelConfig, output_type: type[T] | None
-) -> NativeOutput[T] | type[T] | None:
+) -> ToolOutput[T] | type[T] | None:
     """Get the appropriate output type wrapper for structured output based on provider.
 
-    For providers with native structured output support (OpenAI, Azure, Anthropic,
-    NVIDIA OpenAI models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and
-    ``x-ai/grok`` routes), returns ``NativeOutput[T]`` to leverage the provider's native function
-    calling or tool use APIs for schema enforcement.
+    A structured output is always an output tool call, never response text (ADR-027):
+    text written beside a function tool call is not an answer, so a model that answers
+    in text there would see its reply dropped and believe it sent. As a tool call, the
+    answer is ordered against the function tools, and ``end_strategy="graceful"`` runs
+    the tools it follows before it ends the run.
+
+    For providers that enforce a JSON schema (OpenAI, Azure, Anthropic, NVIDIA OpenAI
+    models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` routes),
+    returns ``ToolOutput(T, strict=True)`` so the provider enforces the schema.
 
     For other providers (Google Gemini, Mistral, non-OpenAI NVIDIA models, and every
-    other OpenRouter route), returns the raw type to use pydantic-ai's prompt-based
-    extraction fallback.
+    other OpenRouter route), returns the raw type: pydantic-ai serves it as an output
+    tool too, without the strict flag.
 
     For ``str`` result types (default case), always returns the raw type since
     structured output wrapping is not needed.
@@ -208,8 +213,8 @@ def get_output_type[T](
         output_type: The desired result type (a Pydantic model, primitive or None).
 
     Returns:
-        ``NativeOutput[output_type]`` for native-capable providers with structured types,
-        or raw ``output_type`` for str types or prompt-based extraction.
+        ``ToolOutput(output_type, strict=True)`` for schema-enforcing providers with
+        structured types, or the raw ``output_type`` otherwise.
 
     Example:
         >>> from pydantic import BaseModel
@@ -219,7 +224,7 @@ def get_output_type[T](
         >>> config = ModelConfig(provider="openai", model="gpt-4o")
         >>> result_type = get_output_type(config, UserInfo)
         >>> type(result_type).__name__
-        'NativeOutput'
+        'ToolOutput'
         >>> config_google = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
         >>> result_type_google = get_output_type(config_google, UserInfo)
         >>> result_type_google is UserInfo
@@ -237,7 +242,7 @@ def get_output_type[T](
     if output_type is str or output_type is None:
         return output_type
     if _supports_native_output(config):
-        return NativeOutput(output_type, strict=True)
+        return ToolOutput(output_type, strict=True)
     return output_type
 
 

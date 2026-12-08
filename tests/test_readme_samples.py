@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import Agent, BinaryContent, NativeOutput, UsageLimitExceeded
+from pydantic_ai import Agent, BinaryContent, ToolOutput, UsageLimitExceeded
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models.test import TestModel
@@ -215,9 +215,10 @@ def test_quick_start_tools_and_output_type_sample(agents: Any) -> None:
     # The sample passes output_type=Summary to run_sync. Issuing the request would
     # contact Anthropic, so what is checked instead is the documented wrapping path
     # (§ReactAgent API: "Both are wrapped with get_output_type()"): a provider with
-    # native structured output must yield a NativeOutput wrapper, not the bare type.
+    # schema enforcement must yield a strict output tool, not the bare type.
     wrapped = get_output_type(agent._config.model_cfg, Summary)
-    assert isinstance(wrapped, NativeOutput)
+    assert isinstance(wrapped, ToolOutput)
+    assert wrapped.strict is True
 
     # The tool the sample passes must reach the wrapped agent, not merely be accepted
     # by the constructor.
@@ -257,7 +258,7 @@ def test_model_config_table_fields_exist() -> None:
     """
     defaults = ModelConfig()
     assert defaults.provider == "openai"
-    assert defaults.model == "gpt-5.2"
+    assert defaults.model == "gpt-6-luna"
     assert defaults.temperature is None
     assert defaults.seed is None
     assert defaults.max_tokens is None
@@ -366,7 +367,7 @@ def test_runtime_config_table_defaults() -> None:
     """§RuntimeConfig — the documented defaults, including HttpClientConfig's."""
     runtime = RuntimeConfig()
     assert runtime.retries == 3
-    assert runtime.end_strategy == "exhaustive"
+    assert runtime.end_strategy == "graceful"
     assert runtime.parallel_tool_calls is True
     assert isinstance(runtime.http_client_config, HttpClientConfig)
 

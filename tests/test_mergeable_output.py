@@ -17,6 +17,8 @@ from pydantic_ai.messages import (
     RetryFeedbackPart,
     RetryPromptPart,
     TextPart,
+    ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -207,24 +209,43 @@ class TestAnUnreadableOutput:
         assert raised.value is retry
 
 
-# Since pydantic-ai 2.60 an output retry is stored as a `RetryFeedbackPart`, but a model
-# never sees that part: `prepare_messages` sends a `'model_retry'` / `'validation_error'`
-# cause as a user prompt fenced in one of these tags.
-_RETRY_FENCES = ("<retry_feedback>", "<validation_errors>")
+# Since pydantic-ai 2.60 a retry never reaches a model as a `RetryPromptPart`. A retried output
+# tool call answers its own call as a `ToolReturnPart` with `outcome='retried'`; feedback bound to
+# no call goes out as a user prompt fenced in one of these tags, `<system>` for a reply that called
+# no output tool.
+_RETRY_FENCES = ("<retry_feedback>", "<validation_errors>", "<system>")
 
 
-class _NativeRun(NamedTuple):
+class _OpenAIRun(NamedTuple):
     output: _Notes
     retry_prompts: list[str]
     stored: list[ModelMessage]
 
 
-def _native_run(
+def _retry_prompts_of(message: ModelMessage) -> list[str]:
+    prompts: list[str] = []
+    for part in message.parts:
+        if isinstance(part, ToolReturnPart) and part.outcome == "retried":
+            prompts.append(part.model_response_str())
+        elif (
+            isinstance(part, UserPromptPart)
+            and isinstance(part.content, str)
+            and any(fence in part.content for fence in _RETRY_FENCES)
+        ):
+            prompts.append(part.content)
+    return prompts
+
+
+def _openai_run(
     monkeypatch: pytest.MonkeyPatch,
-    first: list[str],
+    first: list[TextPart | ToolCallPart],
     history: list[ModelMessage] | None = None,
-) -> _NativeRun:
-    """One ``ReactAgent`` run on the native text path: ``first`` as text parts, then a fix."""
+) -> _OpenAIRun:
+    """One ``ReactAgent`` run on OpenAI: ``first`` as the reply, then a fix via the output tool.
+
+    The output is a strict output tool (ADR-027), so the fix is a tool call; ``first`` holds
+    whatever the reply under test is made of.
+    """
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     config = ReactAgentConfig(
         model_cfg=ModelConfig(provider="openai", model="gpt-4o"),
@@ -236,17 +257,12 @@ def _native_run(
     retry_prompts: list[str] = []
 
     def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        # Only this request: a restored history's own retry is sent fenced the same way.
-        retry_prompts.extend(
-            part.content
-            for message in messages[-1:]
-            for part in message.parts
-            if isinstance(part, UserPromptPart)
-            and isinstance(part.content, str)
-            and any(fence in part.content for fence in _RETRY_FENCES)
-        )
-        texts = first if not retry_prompts else ['{"notes": ["fixed"]}']
-        return ModelResponse(parts=[TextPart(content=text) for text in texts])
+        # Only this request: a restored history's own retry is sent the same way.
+        retry_prompts.extend(_retry_prompts_of(messages[-1]))
+        if retry_prompts:
+            fixed = ToolCallPart(tool_name=info.output_tools[0].name, args={"notes": ["fixed"]})
+            return ModelResponse(parts=[fixed])
+        return ModelResponse(parts=list(first))
 
     try:
         with react_agent.pydantic_agent.override(model=FunctionModel(model)):
@@ -254,7 +270,7 @@ def _native_run(
         stored = react_agent.context.messages
     finally:
         react_agent.close()
-    return _NativeRun(output, retry_prompts, stored)
+    return _OpenAIRun(output, retry_prompts, stored)
 
 
 def _parts_of(messages: list[ModelMessage], part_type: type[object]) -> list[object]:
@@ -262,28 +278,35 @@ def _parts_of(messages: list[ModelMessage], part_type: type[object]) -> list[obj
 
 
 class TestInARealRun:
-    def test_a_reply_split_in_two_text_parts_is_merged_without_a_retry(
+    def test_a_reply_written_as_text_is_never_the_output(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        run = _native_run(monkeypatch, ['{"notes": ["a"]}', '{"notes": ["b"]}'])
+        """Two valid objects as text are refused, not merged: only the output tool answers."""
+        run = _openai_run(monkeypatch, [TextPart('{"notes": ["a"]}'), TextPart('{"notes": ["b"]}')])
 
-        assert run.retry_prompts == []
-        assert run.output == _Notes(notes=["a", "b"])
-        assert _parts_of(run.stored, RetryFeedbackPart) == []
+        assert len(run.retry_prompts) == 1
+        assert "tool call" in run.retry_prompts[0]
+        assert run.output == _Notes(notes=["fixed"])
+        assert len(_parts_of(run.stored, RetryFeedbackPart)) == 1
 
-    def test_an_unmergeable_reply_gets_the_schemas_retry(
+    def test_an_unreadable_output_tool_call_gets_the_schemas_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        run = _native_run(monkeypatch, ['{"notes": ["a"]}', "Done."])
+        run = _openai_run(
+            monkeypatch, [ToolCallPart(tool_name="final_result", args={"notes": "a"})]
+        )
 
         assert run.output == _Notes(notes=["fixed"])
         assert len(run.retry_prompts) == 1
         assert "Your reply could not be read, so none of it was used." in run.retry_prompts[0]
-        feedback = _parts_of(run.stored, RetryFeedbackPart)
-        assert len(feedback) == 1
-        assert isinstance(feedback[0], RetryFeedbackPart)
+        retried = [
+            part
+            for part in _parts_of(run.stored, ToolReturnPart)
+            if isinstance(part, ToolReturnPart) and part.outcome == "retried"
+        ]
+        assert len(retried) == 1
         assert "Your reply could not be read, so none of it was used." in (
-            feedback[0].model_response()
+            retried[0].model_response_str()
         )
 
     def test_a_history_holding_a_legacy_retry_prompt_still_runs(
@@ -297,7 +320,11 @@ class TestInARealRun:
             ModelResponse(parts=[TextPart(content='{"notes": ["earlier"]}')]),
         ]
 
-        run = _native_run(monkeypatch, ['{"notes": ["a"]}'], history=history)
+        run = _openai_run(
+            monkeypatch,
+            [ToolCallPart(tool_name="final_result", args={"notes": ["a"]})],
+            history=history,
+        )
 
         assert run.output == _Notes(notes=["a"])
         assert run.retry_prompts == []
