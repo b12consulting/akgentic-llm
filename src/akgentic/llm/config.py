@@ -122,7 +122,7 @@ class ModelConfig(BaseModel):
             mistral.
         fallback_models: Models tried in order after this one on API failure. The chain is
             flat (an entry may not declare its own fallbacks) and homogeneous (every entry
-            must agree with this config on native structured-output support), both enforced
+            must agree with this config on schema enforcement), both enforced
             at construction. Only this config's context_length governs the compaction budget.
         openrouter_provider: OpenRouter host routing (``provider="openrouter"`` only). A
             model id names the author, not the host; this block pins, orders, excludes or
@@ -162,7 +162,7 @@ class ModelConfig(BaseModel):
         ... )
         >>>
         >>> # A fallback chain: gpt-4o first, then Claude, then Azure. All three
-        >>> # support native structured output, so the chain is homogeneous.
+        >>> # enforce a JSON schema (a strict output tool), so the chain is homogeneous.
         >>> config = ModelConfig(
         ...     provider="openai-chat",
         ...     model="gpt-4o",
@@ -259,12 +259,13 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def _reject_heterogeneous_output_support(self) -> "ModelConfig":
-        """Homogeneous-support: every entry must agree with the primary on native output.
+        """Homogeneous-support: every entry must agree with the primary on schema enforcement.
 
-        The structured-output wrapper is chosen from the provider alone, once, before any
-        request is sent. An entry whose support differs makes that wrapper wrong for
-        whichever model actually serves the response — a corruption that only surfaces
-        when the primary fails, which is exactly when nobody is watching.
+        The structured-output wrapper is chosen from the primary alone, once, before any
+        request is sent. An entry whose support differs would be served the primary's
+        wrapper — a strict output tool where it enforces no schema, or a non-strict one
+        where it does — and the difference only shows when the primary fails, which is
+        exactly when nobody is watching.
         """
         if not self.fallback_models:
             return self
@@ -283,21 +284,21 @@ class ModelConfig(BaseModel):
         return self
 
 
-# OpenRouter model-family prefixes known to support native structured output. An
-# allowlist of first-party families, not of vendors: a vendor prefix names the model's
-# author, not its host, so an open-weights family (``google/gemma``) is
-# served by third-party hosts whose JSON-schema constraint suppresses tool calls.
-# Every entry MUST also be supported by pydantic-ai's route profile
-# (supports_json_schema_output=True): a family listed here that pydantic-ai marks
-# unsupported raises UserError at request time, whereas a family missing here only
-# falls back to prompt-based extraction. Re-verify whenever pydantic-ai is bumped.
+# OpenRouter model-family prefixes known to enforce a JSON schema, so their structured
+# output is a strict output tool. An allowlist of first-party families, not of vendors:
+# a vendor prefix names the model's author, not its host, so an open-weights family
+# (``google/gemma``) is served by third-party hosts that are not trusted to honour a
+# schema. pydantic-ai forwards ``strict`` only where the route profile allows it and
+# drops it silently elsewhere, so a family listed here that the profile does not
+# support degrades to a non-strict output tool rather than failing, and a family
+# missing here is a non-strict output tool too. Re-verify whenever pydantic-ai is bumped.
 _OPENROUTER_NATIVE_FAMILIES: tuple[str, ...] = ("openai/gpt-", "google/gemini", "x-ai/grok")
 
 
 def _supports_native_output(config: ModelConfig) -> bool:
     """Check if provider enforces a JSON schema (served as a strict ``ToolOutput``).
 
-    Providers with native support (via function calling or tool use APIs):
+    Providers that enforce a JSON schema on tool arguments (strict output tool):
     - openai: GPT-4o, o1 series, etc. (Responses API)
     - openai-chat: OpenAI models via the legacy Chat Completions API
     - azure: Azure OpenAI Service (Responses API)
@@ -307,7 +308,7 @@ def _supports_native_output(config: ModelConfig) -> bool:
     - openrouter: Only for allowlisted first-party families: every numbered
       ``openai/gpt-*``, ``google/gemini*`` and ``x-ai/grok*``
 
-    Providers without native support (use prompt-based extraction):
+    Providers that enforce none (non-strict output tool, validated by pydantic-ai):
     - google-gla: Google Gemini models
     - mistral: Mistral AI models
     - nvidia: Non-OpenAI models (e.g., "meta/llama-3.1-70b-instruct")
@@ -318,8 +319,8 @@ def _supports_native_output(config: ModelConfig) -> bool:
     OpenRouter is a switchboard, so support is decided per route from the model family,
     not per provider or vendor. The family prefix is matched after stripping a leading
     ``~`` alias marker (``~openai/gpt-4o-latest``); a ``:tag`` suffix (``:free``,
-    ``:nitro``) never affects a prefix match. Anything not allowlisted degrades to
-    prompt-based extraction, which is always safe.
+    ``:nitro``) never affects a prefix match. Anything not allowlisted degrades to a
+    non-strict output tool, which is always safe.
 
     Defined here rather than in providers.py so ModelConfig's fallback-chain validator can
     call it: providers.py already imports ModelConfig from this module, so importing the
@@ -329,7 +330,7 @@ def _supports_native_output(config: ModelConfig) -> bool:
         config: LLM model configuration.
 
     Returns:
-        True if the provider supports native structured output, False otherwise.
+        True if the provider enforces a JSON schema, False otherwise.
 
     Example:
         >>> config = ModelConfig(provider="openai", model="gpt-4o")
@@ -742,9 +743,10 @@ class RuntimeConfig(BaseModel):
 
     Tool Execution Strategies:
         - 'early': Stops after first successful result (fast path)
-        - 'graceful' (default, ADR-027): Tools run in the order the model emitted them, so
-          the function tools that precede the output tool complete before the output ends
-          the run. A function tool's ModelRetry suppresses the output, as under 'exhaustive'.
+        - 'graceful' (default, ADR-027): Tools run in the order the model emitted them: the
+          function tools that precede the output tool complete before it is validated, and
+          those emitted after it still run. A function tool's ModelRetry suppresses the
+          output, as under 'exhaustive'.
         - 'exhaustive': Executes all tool calls even when result available (complete data
           gathering). Under pydantic-ai v2, this strategy also applies a "retry-wins" rule: if a
           function tool call in the same round as an already-successful output call
@@ -783,8 +785,9 @@ class RuntimeConfig(BaseModel):
     end_strategy: Literal["early", "graceful", "exhaustive"] = Field(
         default="graceful",
         description=(
-            "Tool execution strategy: 'early' stops after first result, 'graceful' runs the "
-            "tools emitted before the output tool, in order, 'exhaustive' runs all tools"
+            "Tool execution strategy: 'early' stops after first result, 'graceful' runs all "
+            "tools in emission order, the output after the tools before it, 'exhaustive' "
+            "runs all tools in parallel"
         ),
     )
 
