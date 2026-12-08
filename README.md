@@ -511,7 +511,8 @@ Three things the shim deliberately does **not** do:
 **End strategies:**
 - `"early"` — stops after the first successful result (fast path)
 - `"graceful"` (default) — runs tool calls in the order the model emitted them: the function tools
-  that precede the output tool complete before the output ends the run
+  that precede the output tool complete before the output is validated, and those emitted after
+  it still run
 - `"exhaustive"` — runs all tool calls even when a result is available (complete data gathering)
 
 Under pydantic-ai v2, `"graceful"` and `"exhaustive"` also carry a **retry-wins** rule: when a function tool
@@ -637,7 +638,7 @@ differences matter in practice:
 | **Trigger** | **Deliberate** — a human or the model asks for a named entry | **Automatic** — fires on API failure with nobody asking |
 | **Visibility** | **Observable** — `switch_model()` returns the entry now active | **Invisible** — a chain entry firing is not surfaced |
 | **Build time** | **Lazy** — an entry is built only when it is switched to | **Eager** — every entry is built at construction |
-| **Homogeneity** | **Heterogeneous allowed** — entries need not agree on native structured-output support | **Forbidden** — every entry must agree with the primary |
+| **Homogeneity** | **Heterogeneous allowed** — entries need not agree on schema enforcement | **Forbidden** — every entry must agree with the primary |
 
 The last two are the ones that bite.
 
@@ -752,8 +753,8 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 
 ## Providers
 
-| Provider | `ModelConfig.provider` | Auth env var(s) | Native structured output |
-|----------|------------------------|-----------------|--------------------------|
+| Provider | `ModelConfig.provider` | Auth env var(s) | Strict output tool (schema enforced) |
+|----------|------------------------|-----------------|--------------------------------------|
 | OpenAI | `"openai"` | `OPENAI_API_KEY` | ✅ |
 | Azure OpenAI | `"azure"` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | ✅ |
 | Anthropic | `"anthropic"` | `ANTHROPIC_API_KEY` | ✅ |
@@ -764,7 +765,9 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 | Google Gemini | `"google-gla"` | `GOOGLE_API_KEY` **or** `GEMINI_API_KEY` (one is mandatory) | ❌ |
 | Mistral AI | `"mistral"` | `MISTRAL_API_KEY` | ❌ |
 
-Providers without native structured output use pydantic-ai's prompt-based extraction fallback.
+Every structured output is an output tool call. On a ✅ route the tool is strict, so the provider
+enforces the schema on its arguments; on a ❌ route it is a non-strict output tool whose arguments
+pydantic-ai validates after the fact.
 
 > **NVIDIA reads `OPENAI_API_KEY`, and a missing key fails late.** `_create_nvidia_model` builds
 > `OpenAIProvider(base_url=..., http_client=...)` and passes **no** `api_key`, so pydantic-ai's
@@ -774,16 +777,16 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > surfaces as a **401 at request time**, not as a configuration error. The endpoint comes from
 > `NVIDIA_BASE_URL`, defaulting to `https://integrate.api.nvidia.com/v1`.
 
-> **OpenRouter is a switchboard, so native output follows the route, not the provider.** Model ids
+> **OpenRouter is a switchboard, so a strict output follows the route, not the provider.** Model ids
 > are OpenRouter `vendor/model` routes (`deepseek/deepseek-chat`), optionally an alias
 > (`~vendor/model-latest`) or tagged (`vendor/model:free`); the alias marker is stripped and the tag
-> ignored. Only allowlisted first-party families get native structured output:
+> ignored. Only allowlisted first-party families get a strict output tool:
 > `openai/gpt-*`, `google/gemini*` and `x-ai/grok*`. The allowlist is by family,
 > not vendor, because a vendor prefix names the author, not the host: an open-weights family such as
-> `google/gemma*` runs on third-party hosts whose JSON-schema constraint
-> suppresses tool calls, so they stay prompt-based. Every family listed must also be supported by
-> pydantic-ai's route profile, or every structured request fails at request time; a family omitted
-> only degrades to prompt-based extraction. The
+> `google/gemma*` runs on third-party hosts that are not trusted to honour a schema, so it stays
+> non-strict. pydantic-ai forwards `strict` only where the route profile allows it, so a listed
+> family the profile does not support degrades silently to a non-strict output tool, as does a
+> family omitted from the list. The
 > shared default model `gpt-6-luna` has no vendor prefix and is rejected by pydantic-ai when the
 > model is built. A missing `OPENROUTER_API_KEY` fails at construction with pydantic-ai's
 > `UserError`, not at request time. genai-prices prices routes under the `openrouter` provider,
@@ -800,7 +803,7 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > It is sent as the request's `provider` object, is valid only with `provider="openrouter"`, and is
 > per entry: each `fallback_models` entry carries its own routing and never inherits the
 > primary's. `require_parameters: true` makes OpenRouter refuse hosts that ignore a request
-> parameter (e.g. `response_format`), but it does **not** change native-output classification —
+> parameter (e.g. `tools`), but it does **not** change the strict/non-strict classification —
 > the model-family allowlist above stays the sole classifier. Cost is still priced at
 > genai-prices' `openrouter` rate, not the pinned host's.
 
@@ -809,20 +812,20 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > Credentials are not consulted, so an ADC-only deployment does not work.
 
 ```python
-# NVIDIA NIM — openai-compatible model (native output)
+# NVIDIA NIM — openai-compatible model (strict output tool)
 ModelConfig(provider="nvidia", model="openai/gpt-oss-120b")
 
-# NVIDIA NIM — non-OpenAI model (no native output)
+# NVIDIA NIM — non-OpenAI model (non-strict output tool)
 ModelConfig(provider="nvidia", model="meta/llama-3.1-8b-instruct")
 
-# OpenRouter — DeepSeek route (prompt-based output)
+# OpenRouter — DeepSeek route (non-strict output tool)
 ModelConfig(provider="openrouter", model="deepseek/deepseek-v4-flash-0731")
 
-# OpenRouter — Google route (native output)
+# OpenRouter — Google route (strict output tool)
 ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
 
 # OpenRouter — pin the host that serves the route, and refuse hosts that
-# would ignore a request parameter such as response_format
+# would ignore a request parameter such as tools
 from akgentic.llm import OpenRouterRouting
 
 ModelConfig(
@@ -840,8 +843,8 @@ ModelConfig(
 API failure (rate limits, 5xx, auth errors, timeouts). `create_model()` wraps the chain in
 pydantic-ai's `FallbackModel`; an empty list — the default — returns the primary model unwrapped.
 Two rules are enforced when the config is constructed: the chain is flat (an entry may not declare
-its own `fallback_models`), and every entry must agree with the primary on native structured-output
-support, because that wrapper is chosen once from the primary's provider before any request is sent.
+its own `fallback_models`), and every entry must agree with the primary on schema enforcement,
+because the output wrapper is chosen once from the primary's provider before any request is sent.
 `context_length` stays primary-only: a fallback firing mid-run does not change the compaction budget.
 
 A content-filter refusal is **not** an API failure and does not advance the chain: an Azure
@@ -934,7 +937,7 @@ effective type is resolved per run, from the model that is live at that moment**
 unused default and is **never again the effective type for any run**.
 
 That is not a detail. Before it, an agent built with `result_type=<a Pydantic model>` kept the
-wrapper chosen from its *original* provider: switch it across the native-output boundary — an
+wrapper chosen from its *original* provider: switch it across the schema-enforcement boundary — an
 OpenAI agent moving to Gemini, say — and the run would still be wrapped in a strict output tool for a
 provider that enforces no schema. Re-resolving per run is what makes a
 [heterogeneous roster](#roster-vs-fallback-chain) safe.

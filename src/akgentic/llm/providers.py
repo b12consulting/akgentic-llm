@@ -250,9 +250,8 @@ def create_model_settings(config: ModelConfig) -> ModelSettings | None:
     """Create provider-aware ModelSettings from configuration.
 
     Builds model settings including temperature, max_tokens, and seed from
-    the provided configuration. For providers without native structured output
-    support, automatically disables parallel_tool_calls to prevent issues with
-    prompt-based extraction.
+    the provided configuration. For providers that enforce no JSON schema (a
+    non-strict output tool), automatically disables parallel_tool_calls.
 
     Args:
         config: LLM model configuration.
@@ -275,14 +274,14 @@ def create_model_settings(config: ModelConfig) -> ModelSettings | None:
 
     Note:
         The parallel_tool_calls parameter is automatically set to False for
-        providers that don't support native structured output (google-gla,
-        mistral, non-OpenAI NVIDIA models, and OpenRouter routes outside the
-        ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` families). This ensures correct
-        behavior when using structured output via prompt-based extraction.
+        providers that enforce no JSON schema (google-gla, mistral, non-OpenAI
+        NVIDIA models, and OpenRouter routes outside the ``openai/gpt-``,
+        ``google/gemini`` and ``x-ai/grok`` families), whose structured output is a
+        non-strict output tool.
     """
     kwargs: dict[str, Any] = dict(cast(dict[str, Any], _build_core_settings(config) or {}))
 
-    # Disable parallel tool calls for providers without native output support
+    # Disable parallel tool calls for providers that enforce no JSON schema
     if not _supports_native_output(config):
         kwargs["parallel_tool_calls"] = False
 

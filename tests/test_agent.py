@@ -2237,25 +2237,36 @@ class TestReactAgentLimitRecovery:
         assert recorded["output_type"] is Verdict
         assert recorded["reason"] == DEFAULT_CONCLUSION_REASON
 
-    async def test_a_structured_output_type_survives_a_real_recovery(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("provider", "model", "env", "strict"),
+        [
+            ("google-gla", "gemini-2.0-flash", "GOOGLE_API_KEY", None),
+            ("openai", "gpt-4o", "OPENAI_API_KEY", True),
+        ],
+        ids=["non-strict", "strict"],
+    )
+    async def test_a_structured_output_type_survives_a_real_recovery(
+        self, monkeypatch, provider, model, env, strict
+    ):
         """The recovered value is an instance of the caller's own type (AC #9).
 
         The conclusion is NOT forced to plain text: its structured output is what routes
-        through the caller's normal path downstream. google-gla is a non-native provider, so
-        ``get_output_type`` leaves the type raw and pydantic-ai uses an output tool — which
-        the conclusion still has, ``override(tools=[], toolsets=[])`` replacing only the
-        function tools.
+        through the caller's normal path downstream. Every structured output is an output
+        tool (strict on a schema-enforcing route, plain elsewhere), and the conclusion still
+        has it: ``override(tools=[], toolsets=[])`` replaces only the function tools, so its
+        one callable tool is the output tool, with the same ``strict`` flag as a normal run.
         """
-        monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+        monkeypatch.setenv(env, "test-key")
 
         class Verdict(BaseModel):
             answer: str
 
         config = ReactAgentConfig(
-            model_cfg=ModelConfig(provider="google-gla", model="gemini-2.0-flash"),
+            model_cfg=ModelConfig(provider=provider, model=model),
             run_usage_limits=RunUsageLimits(tool_calls_limit=1),
         )
         agent = ReactAgent(config=config, tools=[weather_lookup])
+        conclusion_output_tools: list[list[tuple[str, bool | None]]] = []
 
         def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if info.function_tools:
@@ -2265,6 +2276,7 @@ class TestReactAgentLimitRecovery:
                         ToolCallPart(tool_name="weather_lookup", args={"city": "Lyon"}),
                     ]
                 )
+            conclusion_output_tools.append([(t.name, t.strict) for t in info.output_tools])
             return ModelResponse(
                 parts=[
                     ToolCallPart(
@@ -2277,6 +2289,7 @@ class TestReactAgentLimitRecovery:
             result = await agent.run("do the thing", output_type=Verdict)
 
         assert result == Verdict(answer="concluded")
+        assert conclusion_output_tools == [[("final_result", strict)]]
 
     async def test_a_breach_inside_the_conclusion_does_not_conclude_again(self):
         """The recursion guard, asserted rather than commented (AC #10).
