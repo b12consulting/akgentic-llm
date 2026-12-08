@@ -58,9 +58,10 @@ call any LLM without coupling to a specific vendor or framework primitive.
   [Run-tier recovery](#run-tier-recovery))
 - **Provider abstraction** — `create_model()` dispatches to one of seven provider factories
   (OpenAI, Azure, Anthropic, Google, Mistral, NVIDIA, OpenRouter), wrapping the result in pydantic-ai's
-  `FallbackModel` when `ModelConfig.fallback_models` is non-empty; `get_output_type()` wraps
-  output types with `NativeOutput` for providers that support structured output, falls back to
-  prompt-based extraction for those that don't
+  `FallbackModel` when `ModelConfig.fallback_models` is non-empty; `get_output_type()` serves
+  every structured output as an output tool call — `ToolOutput(T, strict=True)` for providers that
+  enforce a JSON schema, the raw type (a non-strict output tool) for those that don't. An answer is
+  never read from response text (ADR-027)
 - **HTTP retry** — `create_http_client()` configures `AsyncHTTPX2TenacityTransport` with exponential
   backoff, jitter, and `Retry-After` header support; retries 429, 5xx and transient network
   errors only. Any other non-2xx status is returned untouched to the provider SDK, which reads
@@ -217,7 +218,7 @@ print(result.title, result.points)
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `provider` | `Literal[...]` | `"openai"` | LLM provider |
-| `model` | `str` | `"gpt-5.2"` | Model identifier (provider-specific) |
+| `model` | `str` | `"gpt-6-luna"` | Model identifier (provider-specific) |
 | `temperature` | `float \| None` | `None` | 0.0–2.0; `None` = provider default |
 | `seed` | `int \| None` | `None` | Reproducible outputs (not all providers) |
 | `max_tokens` | `int \| None` | `None` | Max response tokens; `None` = provider max |
@@ -266,8 +267,8 @@ RunUsageLimits(run_request_limit=10, total_tokens_limit=5_000)  # tight budget
 RunUsageLimits(run_request_limit=None)                          # no safety brake
 ```
 
-> **A tool retry can cost you a request.** Under `end_strategy="exhaustive"` — the default —
-> pydantic-ai v2 lets a failing tool call suppress an already-successful output and continue
+> **A tool retry can cost you a request.** Under `end_strategy="graceful"` — the default — and
+> `"exhaustive"`, pydantic-ai v2 lets a failing tool call suppress an already-successful output and continue
 > the run for another model turn (see [RuntimeConfig](#runtimeconfig)). That forced turn is
 > charged to this tier: it consumes one `run_request_limit` unit and its tokens count toward
 > `total_tokens_limit`. A run that completed on pydantic-ai v1 can therefore raise
@@ -503,15 +504,17 @@ Three things the shim deliberately does **not** do:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `retries` | `int` | `3` | Retry attempts for tool failures and output validation errors |
-| `end_strategy` | `Literal["early","exhaustive"]` | `"exhaustive"` | Tool execution termination |
+| `end_strategy` | `Literal["early","graceful","exhaustive"]` | `"graceful"` | Tool execution termination |
 | `parallel_tool_calls` | `bool` | `True` | Accepted and validated, but read by nothing — see the note below |
 | `http_client_config` | `HttpClientConfig` | `HttpClientConfig()` | HTTP timeout and retry tuning |
 
 **End strategies:**
 - `"early"` — stops after the first successful result (fast path)
+- `"graceful"` (default) — runs tool calls in the order the model emitted them: the function tools
+  that precede the output tool complete before the output ends the run
 - `"exhaustive"` — runs all tool calls even when a result is available (complete data gathering)
 
-Under pydantic-ai v2, `"exhaustive"` also carries a **retry-wins** rule: when a function tool
+Under pydantic-ai v2, `"graceful"` and `"exhaustive"` also carry a **retry-wins** rule: when a function tool
 called in the same round as an already-successful output call raises `ModelRetry` — or fails
 argument validation — the output is **suppressed** and the run continues for another model turn
 instead of ending there. pydantic-ai 1.107 had no such rule; an already-successful output always
@@ -781,7 +784,7 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > suppresses tool calls, so they stay prompt-based. Every family listed must also be supported by
 > pydantic-ai's route profile, or every structured request fails at request time; a family omitted
 > only degrades to prompt-based extraction. The
-> shared default model `gpt-5.2` has no vendor prefix and is rejected by pydantic-ai when the
+> shared default model `gpt-6-luna` has no vendor prefix and is rejected by pydantic-ai when the
 > model is built. A missing `OPENROUTER_API_KEY` fails at construction with pydantic-ai's
 > `UserError`, not at request time. genai-prices prices routes under the `openrouter` provider,
 > so cost accounting works unchanged; a response on a route newer than the installed genai-prices
@@ -932,8 +935,8 @@ unused default and is **never again the effective type for any run**.
 
 That is not a detail. Before it, an agent built with `result_type=<a Pydantic model>` kept the
 wrapper chosen from its *original* provider: switch it across the native-output boundary — an
-OpenAI agent moving to Gemini, say — and the run would still be wrapped in `NativeOutput` for a
-provider that has none. Re-resolving per run is what makes a
+OpenAI agent moving to Gemini, say — and the run would still be wrapped in a strict output tool for a
+provider that enforces no schema. Re-resolving per run is what makes a
 [heterogeneous roster](#roster-vs-fallback-chain) safe.
 
 **`conclude_without_tools()` turns an interrupted turn into an answer — and it is still a

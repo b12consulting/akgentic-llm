@@ -616,7 +616,7 @@ class TestAgentRuntimeConfig:
         """Test default values."""
         config = RuntimeConfig()
         assert config.retries == 3
-        assert config.end_strategy == "exhaustive"
+        assert config.end_strategy == "graceful"
         assert config.parallel_tool_calls is True
         assert config.http_client_config.timeout == 120.0
         assert config.http_client_config.max_retries == 5
@@ -689,7 +689,7 @@ class TestReactAgentConfig:
         """Test default values."""
         config = ReactAgentConfig()
         assert config.model_cfg.provider == "openai"
-        assert config.model_cfg.model == "gpt-5.2"
+        assert config.model_cfg.model == "gpt-6-luna"
         assert config.run_usage_limits is not None
         assert config.run_usage_limits.run_request_limit == 50
         assert config.agent_usage_limits is not None

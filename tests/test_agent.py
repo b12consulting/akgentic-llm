@@ -46,6 +46,7 @@ from akgentic.llm import (
     ReactAgentConfig,
     RunUsageLimitError,
     RunUsageLimits,
+    RuntimeConfig,
     UsageLimitError,
     UserPrompt,
 )
@@ -501,9 +502,9 @@ class TestReactAgentCapabilityHook:
 
 
 class TestReactAgentEndStrategyRetryWins:
-    """Story 17-5: pins v2's 'exhaustive'-strategy retry-wins invariant.
+    """Story 17-5: pins v2's retry-wins invariant, under 'graceful' and 'exhaustive'.
 
-    `RuntimeConfig.end_strategy` defaults to ``"exhaustive"`` and is always passed
+    `RuntimeConfig.end_strategy` defaults to ``"graceful"`` (ADR-027) and is always passed
     explicitly to ``Agent(...)`` (`agent.py`), so pydantic-ai's own constructor
     default (which flipped `'early'`->`'graceful'` in v2) never applies here -- but
     v2's *implementation* of `'exhaustive'` itself changed underneath that default.
@@ -518,8 +519,9 @@ class TestReactAgentEndStrategyRetryWins:
     """
 
     @pytest.mark.asyncio
-    async def test_exhaustive_strategy_keeps_run_open_when_a_concurrent_function_tool_retries(
-        self, monkeypatch
+    @pytest.mark.parametrize("end_strategy", ["graceful", "exhaustive"])
+    async def test_strategy_keeps_run_open_when_a_concurrent_function_tool_retries(
+        self, monkeypatch, end_strategy
     ):
         from pydantic import BaseModel
         from pydantic_ai import ModelRetry
@@ -538,8 +540,8 @@ class TestReactAgentEndStrategyRetryWins:
 
         config = ReactAgentConfig(
             model_cfg=ModelConfig(provider="google-gla", model="gemini-2.0-flash"),
+            runtime_cfg=RuntimeConfig(end_strategy=end_strategy),
         )
-        assert config.runtime_cfg.end_strategy == "exhaustive"
         agent = ReactAgent(config=config, result_type=RouteDecision)
 
         @agent.pydantic_agent.tool_plain
@@ -3904,9 +3906,10 @@ class TestReactAgentSwitchModelCouplings:
 def _output_mode_stub(key: str):
     """Answers ``_SwitchAnswer`` however the run's effective output mode asks for it.
 
-    ``info.model_request_parameters.output_mode`` is the direct observable of the type
-    pydantic-ai was handed: ``'native'`` for the constructor's ``NativeOutput`` wrapper,
-    ``'tool'`` for a raw Pydantic model on a provider without native structured output.
+    Every structured output is an output tool (ADR-027); the output tool's ``strict``
+    flag is the direct observable of the type pydantic-ai was handed: ``True`` for the
+    strict ``ToolOutput`` wrapper, unset for a raw Pydantic model on a provider that
+    enforces no schema.
     """
 
     def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -3927,19 +3930,19 @@ class TestReactAgentOutputTypeFollowsTheActiveModel:
         """The latent bug, forbidden form A: a type bound at construction (AC #15).
 
         Constructed on ``openai``, so the ``Agent``'s constructor ``output_type`` is
-        ``NativeOutput(_SwitchAnswer)``. After switching to ``google-gla`` — which has no
-        native structured output — a ``run(output_type=None)`` must use the UNWRAPPED
+        ``ToolOutput(_SwitchAnswer, strict=True)``. After switching to ``google-gla`` —
+        which enforces no schema — a ``run(output_type=None)`` must use the UNWRAPPED
         type. Before this story ``_run_with_limits`` passed ``output_type=None`` on this
-        path, pydantic-ai fell back to the constructor's wrapper, and the run went out in
-        ``'native'`` mode against a provider that does not support it.
+        path, pydantic-ai fell back to the constructor's wrapper, and the run went out
+        with a strict schema against a provider that does not support it.
         """
-        modes: list[str] = []
+        stricts: list[bool | None] = []
 
         def mode_recording_stub(key: str):
             inner = _output_mode_stub(key)
 
             def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-                modes.append(info.model_request_parameters.output_mode)
+                stricts.append(info.model_request_parameters.output_tools[0].strict)
                 return inner(messages, info)
 
             return stub
@@ -3958,13 +3961,13 @@ class TestReactAgentOutputTypeFollowsTheActiveModel:
         )
 
         first = await agent.run("before")
-        assert modes == ["native"]
+        assert stricts == [True]
         assert first.answer == OPENAI_KEY
 
         agent.switch_model(GOOGLE_KEY)
         second = await agent.run("after")
 
-        assert modes == ["native", "tool"]
+        assert stricts == [True, None]
         assert second.answer == GOOGLE_KEY
 
     async def test_the_constructor_wrapper_is_never_again_the_effective_type(self, monkeypatch):

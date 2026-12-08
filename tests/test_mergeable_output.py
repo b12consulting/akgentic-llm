@@ -10,7 +10,13 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ConfigDict, Field, ValidationError
 from pydantic_ai import ModelRetry
-from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from akgentic.llm import (
@@ -199,8 +205,14 @@ class TestAnUnreadableOutput:
         assert raised.value is retry
 
 
-def _native_run(monkeypatch: pytest.MonkeyPatch, first: list[str]) -> tuple[_Notes, list[str]]:
-    """One ``ReactAgent`` run on the native text path: ``first`` as text parts, then a fix."""
+def _openai_run(
+    monkeypatch: pytest.MonkeyPatch, first: list[TextPart | ToolCallPart]
+) -> tuple[_Notes, list[str]]:
+    """One ``ReactAgent`` run on OpenAI: ``first`` as the reply, then a fix via the output tool.
+
+    The output is a strict output tool (ADR-027), so the fix is a tool call; ``first`` holds
+    whatever the reply under test is made of.
+    """
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     config = ReactAgentConfig(
         model_cfg=ModelConfig(provider="openai", model="gpt-4o"),
@@ -216,8 +228,10 @@ def _native_run(monkeypatch: pytest.MonkeyPatch, first: list[str]) -> tuple[_Not
             for part in message.parts
             if isinstance(part, RetryPromptPart)
         )
-        texts = first if not retry_prompts else ['{"notes": ["fixed"]}']
-        return ModelResponse(parts=[TextPart(content=text) for text in texts])
+        if retry_prompts:
+            fixed = ToolCallPart(tool_name=info.output_tools[0].name, args={"notes": ["fixed"]})
+            return ModelResponse(parts=[fixed])
+        return ModelResponse(parts=list(first))
 
     try:
         with react_agent.pydantic_agent.override(model=FunctionModel(model)):
@@ -228,18 +242,24 @@ def _native_run(monkeypatch: pytest.MonkeyPatch, first: list[str]) -> tuple[_Not
 
 
 class TestInARealRun:
-    def test_a_reply_split_in_two_text_parts_is_merged_without_a_retry(
+    def test_a_reply_written_as_text_is_never_the_output(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        output, retry_prompts = _native_run(monkeypatch, ['{"notes": ["a"]}', '{"notes": ["b"]}'])
+        """Two valid objects as text are refused, not merged: only the output tool answers."""
+        output, retry_prompts = _openai_run(
+            monkeypatch, [TextPart('{"notes": ["a"]}'), TextPart('{"notes": ["b"]}')]
+        )
 
-        assert retry_prompts == []
-        assert output == _Notes(notes=["a", "b"])
+        assert len(retry_prompts) == 1
+        assert "tool call" in retry_prompts[0]
+        assert output == _Notes(notes=["fixed"])
 
-    def test_an_unmergeable_reply_gets_the_schemas_retry(
+    def test_an_unreadable_output_tool_call_gets_the_schemas_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        output, retry_prompts = _native_run(monkeypatch, ['{"notes": ["a"]}', "Done."])
+        output, retry_prompts = _openai_run(
+            monkeypatch, [ToolCallPart(tool_name="final_result", args={"notes": "a"})]
+        )
 
         assert len(retry_prompts) == 1
         assert "Your reply could not be read, so none of it was used." in retry_prompts[0]

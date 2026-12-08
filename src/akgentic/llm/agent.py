@@ -450,7 +450,7 @@ class ReactAgent:
             deps: Optional dependency object (must match deps_type)
             output_type: Optional per-call output type override. Wrapped with
                 get_output_type() against the model **active for this run**, so a
-                switched-to provider gets its own strategy (NativeOutput for
+                switched-to provider gets its own strategy (a strict ToolOutput for
                 OpenAI/Azure/Anthropic, the raw type for others). When None, the
                 result_type set at construction is wrapped the same way — through the
                 active model, not through the wrapper the constructor computed.

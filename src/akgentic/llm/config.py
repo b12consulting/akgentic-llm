@@ -104,7 +104,7 @@ class ModelConfig(BaseModel):
       time, not at construction). Endpoint from NVIDIA_BASE_URL, which defaults to
       https://integrate.api.nvidia.com/v1
     - OpenRouter: OPENROUTER_API_KEY. ``model`` must be an OpenRouter ``vendor/model``
-      id (e.g. ``deepseek/deepseek-chat``); the shared default ``gpt-5.2`` has no
+      id (e.g. ``deepseek/deepseek-chat``); the shared default ``gpt-6-luna`` has no
       vendor prefix and is rejected at ``create_model()`` time, not at construction.
       The id names the model's author, not its host; ``openrouter_provider`` chooses
       which hosts may serve it.
@@ -186,7 +186,7 @@ class ModelConfig(BaseModel):
     ] = Field(default="openai", description="Model provider")
 
     model: str = Field(
-        default="gpt-5.2",
+        default="gpt-6-luna",
         description="Model identifier (e.g., gpt-5.2, claude-3-5-sonnet-20241022)",
     )
 
@@ -295,7 +295,7 @@ _OPENROUTER_NATIVE_FAMILIES: tuple[str, ...] = ("openai/gpt-", "google/gemini", 
 
 
 def _supports_native_output(config: ModelConfig) -> bool:
-    """Check if provider supports native structured output via NativeOutput wrapper.
+    """Check if provider enforces a JSON schema (served as a strict ``ToolOutput``).
 
     Providers with native support (via function calling or tool use APIs):
     - openai: GPT-4o, o1 series, etc. (Responses API)
@@ -742,6 +742,9 @@ class RuntimeConfig(BaseModel):
 
     Tool Execution Strategies:
         - 'early': Stops after first successful result (fast path)
+        - 'graceful' (default, ADR-027): Tools run in the order the model emitted them, so
+          the function tools that precede the output tool complete before the output ends
+          the run. A function tool's ModelRetry suppresses the output, as under 'exhaustive'.
         - 'exhaustive': Executes all tool calls even when result available (complete data
           gathering). Under pydantic-ai v2, this strategy also applies a "retry-wins" rule: if a
           function tool call in the same round as an already-successful output call
@@ -777,9 +780,12 @@ class RuntimeConfig(BaseModel):
         description="Number of retry attempts for tool call failures and output validation errors",
     )
 
-    end_strategy: Literal["early", "exhaustive"] = Field(
-        default="exhaustive",
-        description="Tool execution strategy: 'early' stops after first result, 'exhaustive' runs all tools",  # noqa: E501
+    end_strategy: Literal["early", "graceful", "exhaustive"] = Field(
+        default="graceful",
+        description=(
+            "Tool execution strategy: 'early' stops after first result, 'graceful' runs the "
+            "tools emitted before the output tool, in order, 'exhaustive' runs all tools"
+        ),
     )
 
     parallel_tool_calls: bool = Field(
