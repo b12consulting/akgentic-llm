@@ -15,7 +15,7 @@ Supported LLM Providers:
     - Azure OpenAI Service
     - Anthropic (Claude 3.5 Sonnet, etc.)
     - Anthropic Claude on Google Vertex AI
-    - Google Gemini (google-gla)
+    - Google Gemini (Developer API and Vertex AI)
     - Mistral AI
     - NVIDIA NIM
     - OpenRouter (vendor/model routes, e.g. deepseek/deepseek-v4-flash-0731)
@@ -661,6 +661,27 @@ def _create_anthropic_vertex_model(
     )
 
 
+def _create_google_vertex_model(
+    config: ModelConfig,
+    http_client: httpx2.AsyncClient,
+) -> Model:
+    from pydantic_ai.models.google import GoogleModel  # noqa: PLC0415
+    from pydantic_ai.providers.google_cloud import GoogleCloudProvider  # noqa: PLC0415
+
+    project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    if not project:
+        raise ValueError("GOOGLE_CLOUD_PROJECT is required for the google-vertex provider")
+    location = os.getenv("GOOGLE_CLOUD_LOCATION", "").strip()
+    if not location:
+        raise ValueError("GOOGLE_CLOUD_LOCATION is required for the google-vertex provider")
+
+    return GoogleModel(
+        model_name=config.model,
+        provider=GoogleCloudProvider(project=project, location=location, http_client=http_client),
+        settings=_build_core_settings(config),
+    )
+
+
 def _create_google_model(
     config: ModelConfig,
     http_client: httpx2.AsyncClient,
@@ -798,6 +819,7 @@ _PROVIDER_FACTORIES = {
     "anthropic": _create_anthropic_model,
     "anthropic-vertex": _create_anthropic_vertex_model,
     "google-gla": _create_google_model,
+    "google-vertex": _create_google_vertex_model,
     "mistral": _create_mistral_model,
     "nvidia": _create_nvidia_model,
     "openrouter": _create_openrouter_model,
@@ -854,7 +876,8 @@ def create_model(
         - azure-chat: Azure OpenAI Service via the legacy Chat Completions API
         - anthropic: Anthropic models (Claude 3.5 Sonnet, etc.)
         - anthropic-vertex: Anthropic Claude on Google Vertex AI via ADC
-        - google-gla: Google Gemini models
+        - google-gla: Google Gemini via the Developer API
+        - google-vertex: Google Gemini on Vertex AI via ADC
         - mistral: Mistral AI models
         - nvidia: NVIDIA NIM models
         - openrouter: OpenRouter gateway (vendor/model ids, OPENROUTER_API_KEY)

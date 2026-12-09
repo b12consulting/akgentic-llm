@@ -760,6 +760,7 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 | OpenRouter (`openai/gpt-*`, `google/gemini*`, `x-ai/grok*`) | `"openrouter"` | `OPENROUTER_API_KEY` | ✅ |
 | OpenRouter (other routes, incl. `google/gemma*`) | `"openrouter"` | `OPENROUTER_API_KEY` | ❌ |
 | Google Gemini | `"google-gla"` | `GOOGLE_API_KEY` **or** `GEMINI_API_KEY` (one is mandatory) | ❌ |
+| Gemini on Google Vertex AI | `"google-vertex"` | Google ADC, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | ❌ |
 | Mistral AI | `"mistral"` | `MISTRAL_API_KEY` | ❌ |
 
 Providers without native structured output use pydantic-ai's prompt-based extraction fallback.
@@ -809,6 +810,12 @@ to the path readable by the running process; keep the file out of source control
 to the approved Vertex location (use `global` only if approved). Configure the model with
 `provider="anthropic-vertex"` and the exact model ID from Vertex. Native structured output
 is disabled for this provider, so a fallback chain cannot mix it with direct `anthropic`.
+
+**Gemini on Vertex AI** uses `provider="google-vertex"` and a Gemini model ID available at
+`GOOGLE_CLOUD_LOCATION` in `GOOGLE_CLOUD_PROJECT`. Both values must be set explicitly.
+The same app can use this provider for Gemini and `anthropic-vertex` for Claude, with a
+separate model config for each. They can share the same ADC credential if its identity
+has access to both models. Configure each provider's project and location independently.
 
 > **The Gemini Developer API provider (`google-gla`) is API-key only.** It reads `GOOGLE_API_KEY`, falling back to
 > `GEMINI_API_KEY`, and raises `ValueError` when neither is set. Application Default

@@ -118,8 +118,8 @@ class ModelConfig(BaseModel):
         context_length: Model context window in tokens; the budget that auto-triggers
             compaction. None = compaction off. Distinct from max_tokens (the output cap).
         reasoning_effort: Reasoning effort ('low' to 'max') for reasoning models on the
-            OpenAI-compatible providers, OpenRouter and Anthropic; ignored by google-gla and
-            mistral.
+            OpenAI-compatible providers, OpenRouter and Anthropic; ignored by Google and
+            Mistral providers.
         fallback_models: Models tried in order after this one on API failure. The chain is
             flat (an entry may not declare its own fallbacks) and homogeneous (every entry
             must agree with this config on native structured-output support), both enforced
@@ -180,6 +180,7 @@ class ModelConfig(BaseModel):
         "azure-chat",
         "nvidia",
         "google-gla",
+        "google-vertex",
         "mistral",
         "anthropic",
         "anthropic-vertex",
@@ -209,7 +210,7 @@ class ModelConfig(BaseModel):
 
     reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = Field(
         default=None,
-        description="Reasoning effort; ignored by google-gla and mistral",
+        description="Reasoning effort; ignored by Google and Mistral providers",
     )
 
     fallback_models: list["ModelConfig"] = Field(
@@ -310,7 +311,7 @@ def _supports_native_output(config: ModelConfig) -> bool:
 
     Providers without native support (use prompt-based extraction):
     - anthropic-vertex: Claude via Google Vertex AI
-    - google-gla: Google Gemini models
+    - google-gla, google-vertex: Google Gemini models
     - mistral: Mistral AI models
     - nvidia: Non-OpenAI models (e.g., "meta/llama-3.1-70b-instruct")
     - openrouter: Every other route, including ``google/gemma*``, ``openai/o*``,

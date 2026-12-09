@@ -985,40 +985,70 @@ class TestCreateModel:
 
         assert bodies[0]["output_config"] == {"effort": "xhigh"}
 
-    async def test_anthropic_vertex_uses_adc_and_vertex_endpoint(
+    async def test_vertex_providers_share_adc_and_route_to_their_own_endpoints(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-test")
         monkeypatch.setenv("CLOUD_ML_REGION", "europe-west1")
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "vertex-test")
+        monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+        monkeypatch.setenv("GOOGLE_API_KEY", "developer-api-key")
         monkeypatch.delenv("ANTHROPIC_VERTEX_BASE_URL", raising=False)
+        monkeypatch.delenv("GOOGLE_VERTEX_BASE_URL", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         model_id = "claude-sonnet-4-5@20250929"
-        credentials = MagicMock(token="test-access-token", expired=False)
+        gemini_id = "gemini-2.5-flash"
+        credentials = MagicMock(token="test-access-token", expired=False, quota_project_id=None)
         config = ModelConfig(
             provider="anthropic-vertex", model=model_id, max_tokens=64, reasoning_effort="high"
         )
+        gemini_config = ModelConfig(provider="google-vertex", model=gemini_id, max_tokens=64)
 
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
+            assert request.headers["Authorization"] == "Bearer test-access-token"
+            assert "x-api-key" not in request.headers
+            assert "x-goog-api-key" not in request.headers
+            assert "key" not in request.url.params
+            body = json.loads(request.content)
+            if request.url.path.endswith(":generateContent"):
+                assert request.url.host == "aiplatform.googleapis.com"
+                assert request.url.path.endswith(
+                    "/projects/vertex-test/locations/global/publishers/google/"
+                    f"models/{gemini_id}:generateContent"
+                )
+                assert body["generationConfig"]["maxOutputTokens"] == 64
+                return httpx2.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "Gemini OK"}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                    },
+                )
             assert str(request.url) == (
                 "https://europe-west1-aiplatform.googleapis.com/v1/projects/vertex-test/"
                 f"locations/europe-west1/publishers/anthropic/models/{model_id}:rawPredict"
             )
-            assert request.headers["Authorization"] == "Bearer test-access-token"
-            assert "x-api-key" not in request.headers
-            body = json.loads(request.content)
             assert body["max_tokens"] == 64
             assert body["output_config"] == {"effort": "high"}
             return httpx2.Response(200, json={**_anthropic_message_body(), "model": model_id})
 
         with patch("google.auth.default", return_value=(credentials, "adc-project")) as adc:
             async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-                model = create_model(config, http_client=client)
-                result = await Agent(model).run("hi")
+                claude = Agent(create_model(config, http_client=client))
+                gemini = Agent(create_model(gemini_config, http_client=client))
+                claude_result = await claude.run("hi")
+                gemini_result = await gemini.run("hi")
 
-        adc.assert_called_once()
-        assert result.output == "ok"
+        assert adc.call_count == 2
+        assert claude_result.output == "ok"
+        assert gemini_result.output == "Gemini OK"
         assert get_output_type(config, _TestModel) is _TestModel
+        assert get_output_type(gemini_config, _TestModel) is _TestModel
 
     @pytest.mark.parametrize("missing", ["ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"])
     def test_anthropic_vertex_requires_explicit_project_and_region(
@@ -1035,6 +1065,18 @@ class TestCreateModel:
     # ------------------------------------------------------------------
     # Google
     # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize("missing", ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"])
+    def test_google_vertex_requires_explicit_project_and_location(
+        self, monkeypatch: pytest.MonkeyPatch, missing: str
+    ) -> None:
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "vertex-test")
+        monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+        monkeypatch.setenv(missing, " ")
+        config = ModelConfig(provider="google-vertex", model="gemini-2.5-flash")
+
+        with pytest.raises(ValueError, match=missing):
+            create_model(config, http_client=MagicMock(spec=httpx2.AsyncClient))
 
     def test_create_google_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """create_model returns a GoogleModel for provider='google-gla'."""
