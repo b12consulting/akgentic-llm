@@ -985,6 +985,53 @@ class TestCreateModel:
 
         assert bodies[0]["output_config"] == {"effort": "xhigh"}
 
+    async def test_anthropic_vertex_uses_adc_and_vertex_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-test")
+        monkeypatch.setenv("CLOUD_ML_REGION", "europe-west1")
+        monkeypatch.delenv("ANTHROPIC_VERTEX_BASE_URL", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        model_id = "claude-sonnet-4-5@20250929"
+        credentials = MagicMock(token="test-access-token", expired=False)
+        config = ModelConfig(
+            provider="anthropic-vertex", model=model_id, max_tokens=64, reasoning_effort="high"
+        )
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "POST"
+            assert str(request.url) == (
+                "https://europe-west1-aiplatform.googleapis.com/v1/projects/vertex-test/"
+                f"locations/europe-west1/publishers/anthropic/models/{model_id}:rawPredict"
+            )
+            assert request.headers["Authorization"] == "Bearer test-access-token"
+            assert "x-api-key" not in request.headers
+            body = json.loads(request.content)
+            assert body["max_tokens"] == 64
+            assert body["output_config"] == {"effort": "high"}
+            return httpx2.Response(200, json={**_anthropic_message_body(), "model": model_id})
+
+        with patch("google.auth.default", return_value=(credentials, "adc-project")) as adc:
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+                model = create_model(config, http_client=client)
+                result = await Agent(model).run("hi")
+
+        adc.assert_called_once()
+        assert result.output == "ok"
+        assert get_output_type(config, _TestModel) is _TestModel
+
+    @pytest.mark.parametrize("missing", ["ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"])
+    def test_anthropic_vertex_requires_explicit_project_and_region(
+        self, monkeypatch: pytest.MonkeyPatch, missing: str
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-test")
+        monkeypatch.setenv("CLOUD_ML_REGION", "europe-west1")
+        monkeypatch.setenv(missing, " ")
+        config = ModelConfig(provider="anthropic-vertex", model="claude-sonnet-4-5@20250929")
+
+        with pytest.raises(ValueError, match=missing):
+            create_model(config, http_client=MagicMock(spec=httpx2.AsyncClient))
+
     # ------------------------------------------------------------------
     # Google
     # ------------------------------------------------------------------

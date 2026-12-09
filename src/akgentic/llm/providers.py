@@ -14,6 +14,7 @@ Supported LLM Providers:
     - OpenAI (GPT-4, GPT-4o, o1 series)
     - Azure OpenAI Service
     - Anthropic (Claude 3.5 Sonnet, etc.)
+    - Anthropic Claude on Google Vertex AI
     - Google Gemini (google-gla)
     - Mistral AI
     - NVIDIA NIM
@@ -194,8 +195,8 @@ def get_output_type[T](
     ``x-ai/grok`` routes), returns ``NativeOutput[T]`` to leverage the provider's native function
     calling or tool use APIs for schema enforcement.
 
-    For other providers (Google Gemini, Mistral, non-OpenAI NVIDIA models, and every
-    other OpenRouter route), returns the raw type to use pydantic-ai's prompt-based
+    For other providers (Claude on Vertex AI, Google Gemini, Mistral, non-OpenAI NVIDIA models,
+    and every other OpenRouter route), returns the raw type to use pydantic-ai's prompt-based
     extraction fallback.
 
     For ``str`` result types (default case), always returns the raw type since
@@ -595,6 +596,13 @@ def _create_azure_chat_model(
     )
 
 
+def _build_anthropic_settings(config: ModelConfig) -> "AnthropicModelSettings | None":
+    settings = cast("AnthropicModelSettings", dict(_build_core_settings(config) or {}))
+    if config.reasoning_effort is not None:
+        settings["anthropic_effort"] = config.reasoning_effort
+    return settings or None
+
+
 def _create_anthropic_model(
     config: ModelConfig,
     http_client: httpx2.AsyncClient,
@@ -614,15 +622,42 @@ def _create_anthropic_model(
     from pydantic_ai.models.anthropic import AnthropicModel  # noqa: PLC0415
     from pydantic_ai.providers.anthropic import AnthropicProvider  # noqa: PLC0415
 
-    settings = cast("AnthropicModelSettings", dict(_build_core_settings(config) or {}))
-    if config.reasoning_effort is not None:
-        settings["anthropic_effort"] = config.reasoning_effort
     provider = AnthropicProvider(http_client=http_client)
     provider.client.max_retries = 0
     return AnthropicModel(
         model_name=config.model,
         provider=provider,
-        settings=settings or None,
+        settings=_build_anthropic_settings(config),
+    )
+
+
+def _create_anthropic_vertex_model(
+    config: ModelConfig,
+    http_client: httpx2.AsyncClient,
+) -> "AnthropicModel":
+    from anthropic import AsyncAnthropicVertex  # noqa: PLC0415
+    from pydantic_ai.models.anthropic import AnthropicModel  # noqa: PLC0415
+    from pydantic_ai.providers.anthropic import AnthropicProvider  # noqa: PLC0415
+
+    project_id = os.getenv("ANTHROPIC_VERTEX_PROJECT_ID", "").strip()
+    if not project_id:
+        raise ValueError(
+            "ANTHROPIC_VERTEX_PROJECT_ID is required for the anthropic-vertex provider"
+        )
+    region = os.getenv("CLOUD_ML_REGION", "").strip()
+    if not region:
+        raise ValueError("CLOUD_ML_REGION is required for the anthropic-vertex provider")
+
+    client = AsyncAnthropicVertex(
+        project_id=project_id,
+        region=region,
+        http_client=http_client,
+        max_retries=0,
+    )
+    return AnthropicModel(
+        model_name=config.model,
+        provider=AnthropicProvider(anthropic_client=client),
+        settings=_build_anthropic_settings(config),
     )
 
 
@@ -761,6 +796,7 @@ _PROVIDER_FACTORIES = {
     "azure": _create_azure_model,
     "azure-chat": _create_azure_chat_model,
     "anthropic": _create_anthropic_model,
+    "anthropic-vertex": _create_anthropic_vertex_model,
     "google-gla": _create_google_model,
     "mistral": _create_mistral_model,
     "nvidia": _create_nvidia_model,
@@ -817,6 +853,7 @@ def create_model(
         - azure: Azure OpenAI Service via the Responses API
         - azure-chat: Azure OpenAI Service via the legacy Chat Completions API
         - anthropic: Anthropic models (Claude 3.5 Sonnet, etc.)
+        - anthropic-vertex: Anthropic Claude on Google Vertex AI via ADC
         - google-gla: Google Gemini models
         - mistral: Mistral AI models
         - nvidia: NVIDIA NIM models

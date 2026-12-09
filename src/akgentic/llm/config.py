@@ -182,6 +182,7 @@ class ModelConfig(BaseModel):
         "google-gla",
         "mistral",
         "anthropic",
+        "anthropic-vertex",
         "openrouter",
     ] = Field(default="openai", description="Model provider")
 
@@ -308,6 +309,7 @@ def _supports_native_output(config: ModelConfig) -> bool:
       ``openai/gpt-*``, ``google/gemini*`` and ``x-ai/grok*``
 
     Providers without native support (use prompt-based extraction):
+    - anthropic-vertex: Claude via Google Vertex AI
     - google-gla: Google Gemini models
     - mistral: Mistral AI models
     - nvidia: Non-OpenAI models (e.g., "meta/llama-3.1-70b-instruct")

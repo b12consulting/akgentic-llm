@@ -754,6 +754,7 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 | OpenAI | `"openai"` | `OPENAI_API_KEY` | ✅ |
 | Azure OpenAI | `"azure"` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | ✅ |
 | Anthropic | `"anthropic"` | `ANTHROPIC_API_KEY` | ✅ |
+| Claude on Google Vertex AI | `"anthropic-vertex"` | Google ADC, `ANTHROPIC_VERTEX_PROJECT_ID`, `CLOUD_ML_REGION` | ❌ |
 | NVIDIA NIM (openai/* models) | `"nvidia"` | `OPENAI_API_KEY` | ✅ |
 | NVIDIA NIM (other models) | `"nvidia"` | `OPENAI_API_KEY` | ❌ |
 | OpenRouter (`openai/gpt-*`, `google/gemini*`, `x-ai/grok*`) | `"openrouter"` | `OPENROUTER_API_KEY` | ✅ |
@@ -801,7 +802,15 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > the model-family allowlist above stays the sole classifier. Cost is still priced at
 > genai-prices' `openrouter` rate, not the pinned host's.
 
-> **Google is API-key only.** The provider factory reads `GOOGLE_API_KEY`, falling back to
+**Claude on Vertex AI** uses Google Application Default Credentials (ADC), not an Anthropic
+or Gemini API key. When using a service-account file, set `GOOGLE_APPLICATION_CREDENTIALS`
+to the path readable by the running process; keep the file out of source control. Set
+`ANTHROPIC_VERTEX_PROJECT_ID` to the project with access to the model and `CLOUD_ML_REGION`
+to the approved Vertex location (use `global` only if approved). Configure the model with
+`provider="anthropic-vertex"` and the exact model ID from Vertex. Native structured output
+is disabled for this provider, so a fallback chain cannot mix it with direct `anthropic`.
+
+> **The Gemini Developer API provider (`google-gla`) is API-key only.** It reads `GOOGLE_API_KEY`, falling back to
 > `GEMINI_API_KEY`, and raises `ValueError` when neither is set. Application Default
 > Credentials are not consulted, so an ADC-only deployment does not work.
 
