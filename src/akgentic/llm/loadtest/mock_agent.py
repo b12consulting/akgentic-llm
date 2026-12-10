@@ -180,8 +180,7 @@ class MockReactAgent:
         ``state.tools`` loop that :meth:`run` walks is simply skipped, so no
         function-tool ``ToolCallEvent`` / ``ToolReturnEvent`` is emitted. A structured
         conclusion still answers through the output tool, as a real one does. Everything
-        else is a
-        normal turn: the state is selected on ``reason`` and **consumed**, exactly
+        else is a normal turn: the state is selected on ``reason`` and **consumed**, exactly
         as a ``run()`` would consume it. That is the honest mirror — a conclusion is
         a real turn, not a peek.
 
@@ -389,7 +388,7 @@ class MockReactAgent:
 
     @staticmethod
     def _response_text(state: ScenarioState) -> str:
-        """Build the JSON ``TextPart`` content mirroring a real structured output."""
+        """The ``TextPart`` of a ``str`` answer: the state's text, else its messages as JSON."""
         if state.respond.text is not None:
             return state.respond.text
         from pydantic import TypeAdapter  # noqa: PLC0415

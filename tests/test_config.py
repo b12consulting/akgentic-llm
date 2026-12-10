@@ -144,7 +144,7 @@ class TestModelConfigFallbackModels:
     """Test ModelConfig.fallback_models field and its construction-time guards.
 
     AC 1, 2: field shape and round-trip. AC 3: nesting guard.
-    AC 4, 5, 6: homogeneous native-output-support guard. AC 8: empty-list short-circuit.
+    AC 4, 5, 6: homogeneous schema-enforcement guard. AC 8: empty-list short-circuit.
     """
 
     # --- AC 1: the field exists and defaults to empty ---
@@ -939,8 +939,8 @@ class TestCompactionBudgetIsPrimaryOnly:
 
     A fallback firing mid-run does not change the compaction budget for the rest of
     that run. Regression pin on existing behaviour — story 14-1 changes no production
-    code for this. Both fallback entries below share the primary's native-output
-    support so these cases exercise the budget rule, not the homogeneity guard.
+    code for this. Both fallback entries below share the primary's schema enforcement
+    so these cases exercise the budget rule, not the homogeneity guard.
     """
 
     def test_primary_threshold_still_rejected_despite_tiny_fallback_window(self):
@@ -1145,10 +1145,10 @@ class TestReactAgentConfigModelRoster:
         with pytest.raises(ValidationError, match="duplicate"):
             ReactAgentConfig(model_cfg=a, model_roster=[b, b])
 
-    # --- AC 10: roster entries need not agree on native-output support ---
+    # --- AC 10: roster entries need not agree on schema enforcement ---
 
     def test_heterogeneous_roster_accepted(self):
-        """Unlike a fallback chain, roster entries may disagree on native output — AC 10."""
+        """Unlike a fallback chain, roster entries may disagree on schema enforcement — AC 10."""
         config = ReactAgentConfig(
             model_cfg=[
                 ModelConfig(provider="openai", model="gpt-4o"),

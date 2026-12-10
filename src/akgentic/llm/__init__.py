@@ -30,7 +30,7 @@ Key Concepts:
       mountable a la carte on any bare pydantic-ai Agent. That is also
       ReactAgent's mount order.
     - ConclusionDecision: what LimitRecoveryCapability's handle_limit_exceeded seam
-      returns to ask for a tool-free conclusion; None asks for none
+      returns to ask for a conclusion without function tools; None asks for none
     - PromptTemplate: Template-based prompts with parameter substitution
 """
 
