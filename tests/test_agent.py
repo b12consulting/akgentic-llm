@@ -1895,9 +1895,9 @@ class TestReactAgentConcludeWithoutTools:
         """The conclusion is bounded by request_limit=2, never the config tier (AC #10).
 
         Two, not one: the second request pays the conclusion's one retry, of any kind.
-        The configured run tier is 7, so this distinguishes
-        "uses its own budget" from "uses whichever budget is set" — including the
-        budget that was just exhausted, which is the one it must not inherit.
+        The configured run tier is 7, so this distinguishes "uses its own budget" from
+        "uses whichever budget is set" — including the budget that was just exhausted,
+        which is the one it must not inherit.
         """
         config = ReactAgentConfig(
             model_cfg=ModelConfig(provider="openai", model="gpt-4o"),
