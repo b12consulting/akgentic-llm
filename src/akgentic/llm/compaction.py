@@ -32,6 +32,7 @@ from pydantic_ai.messages import (
 )
 
 from .config import CompactionConfig, ModelConfig
+from .output import OUTPUT_TOOL_NAME
 from .providers import create_model
 
 logger = logging.getLogger(__name__)
@@ -320,12 +321,16 @@ def _format_request_part(part: Any) -> str | None:
 
 
 def _format_response_part(part: Any) -> str:
-    """Format a single response part for the summary."""
+    """Format a single response part for the summary.
+
+    A call to the output tool is the answer itself, so it is rendered whole; every other
+    tool call is cut at 1000 characters.
+    """
     if isinstance(part, TextPart):
         return f"ASSISTANT: {part.content}"
     if isinstance(part, ToolCallPart):
         args_str = str(part.args) if part.args else ""
-        if len(args_str) > 1000:
+        if part.tool_name != OUTPUT_TOOL_NAME and len(args_str) > 1000:
             args_str = args_str[:1000] + "... [truncated]"
         return f"TOOL_CALL ({part.tool_name}): {args_str}"
     return f"RESPONSE_PART: {_extract_text_from_part(part)}"

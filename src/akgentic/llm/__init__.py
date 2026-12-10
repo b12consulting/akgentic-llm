@@ -84,7 +84,7 @@ from .event import (
     ToolCallEvent,
     ToolReturnEvent,
 )
-from .output import MergeableOutput, MergeableOutputCapability
+from .output import OUTPUT_TOOL_NAME, WordedRetryCapability, WordedRetryOutput
 from .pricing import (
     AgentUsageSummary,
     ModelUsage,
@@ -139,9 +139,11 @@ __all__ = [
     "EventSourcingCapability",
     "LimitRecoveryCapability",
     "ConclusionDecision",
-    # An output model that merges a split reply, and the capability that does it
-    "MergeableOutput",
-    "MergeableOutputCapability",
+    # The output tool's name; an output model that words its own retry, and the
+    # capability that sends it
+    "OUTPUT_TOOL_NAME",
+    "WordedRetryOutput",
+    "WordedRetryCapability",
     # Compaction
     "LlmContextCompactedEvent",
     "LlmContextClearedEvent",

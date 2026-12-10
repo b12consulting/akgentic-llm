@@ -73,8 +73,14 @@ def test_key_exports_present():
     assert hasattr(akgentic.llm, "EventSourcingCapability")
     assert hasattr(akgentic.llm, "LimitRecoveryCapability")
     assert hasattr(akgentic.llm, "ConclusionDecision")
-    assert hasattr(akgentic.llm, "MergeableOutput")
-    assert hasattr(akgentic.llm, "MergeableOutputCapability")
+    assert hasattr(akgentic.llm, "OUTPUT_TOOL_NAME")
+    assert hasattr(akgentic.llm, "WordedRetryOutput")
+    assert hasattr(akgentic.llm, "WordedRetryCapability")
+    # Renamed with the merge removed, with no alias: the old names must not reappear.
+    assert not hasattr(akgentic.llm, "MergeableOutput")
+    assert not hasattr(akgentic.llm, "MergeableOutputCapability")
+    assert not hasattr(akgentic.llm.output, "MergeableOutput")
+    assert not hasattr(akgentic.llm.output, "merge_outputs")
     # Removed with #155 — pydantic-ai 2.38 repairs dangling tool calls itself; must not reappear.
     assert not hasattr(akgentic.llm, "HealingCapability")
 

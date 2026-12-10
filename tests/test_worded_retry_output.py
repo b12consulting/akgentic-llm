@@ -1,14 +1,11 @@
-"""A split ``MergeableOutput`` is merged; an unreadable one is retried with its own wording."""
+"""An unreadable ``WordedRetryOutput`` is retried with its own wording, and never merged."""
 
 import asyncio
-from collections.abc import Sequence
-from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, Self
 from unittest.mock import MagicMock
 
 import pytest
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 from pydantic_ai import ModelRetry
 from pydantic_ai.messages import (
     ModelMessage,
@@ -20,22 +17,18 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from akgentic.llm import (
-    MergeableOutput,
-    MergeableOutputCapability,
+    OUTPUT_TOOL_NAME,
     ModelConfig,
     ReactAgent,
     ReactAgentConfig,
     RuntimeConfig,
+    WordedRetryCapability,
+    WordedRetryOutput,
 )
-from akgentic.llm.output import merge_outputs
 
 
-class _Notes(MergeableOutput):
+class _Notes(WordedRetryOutput):
     notes: list[str]
-
-    @classmethod
-    def merge(cls, outputs: Sequence[Self]) -> Self:
-        return cls(notes=[note for output in outputs for note in output.notes])
 
 
 class _Told(_Notes):
@@ -44,126 +37,27 @@ class _Told(_Notes):
         return "Nothing was kept."
 
 
-class _Stamped(MergeableOutput):
-    model_config = ConfigDict(strict=True)
-    at: list[datetime]
-
-    @classmethod
-    def merge(cls, outputs: Sequence[Self]) -> Self:
-        return cls(at=[at for output in outputs for at in output.at])
-
-
-class _Aliased(MergeableOutput):
-    notes: list[str] = Field(alias="Notes")
-
-    @classmethod
-    def merge(cls, outputs: Sequence[Self]) -> Self:
-        return cls.model_validate({"Notes": [note for output in outputs for note in output.notes]})
-
-
-class _Capped(_Notes):
-    notes: list[str] = Field(max_length=2)
-
-
 def _parse_error(raw: str = '{"notes": []}Done.') -> ValidationError:
     with pytest.raises(ValidationError) as raised:
         _Notes.model_validate_json(raw)
     return raised.value
 
 
-def _ctx(*, partial: bool = False) -> Any:
-    return SimpleNamespace(partial_output=partial)
-
-
-def _before(output_type: object, output: object, *, partial: bool = False) -> Any:
-    return asyncio.run(
-        MergeableOutputCapability().before_output_validate(
-            _ctx(partial=partial), output_context=MagicMock(output_type=output_type), output=output
-        )
-    )
-
-
 def _on_error(output_type: object, error: ValidationError | ModelRetry) -> None:
     asyncio.run(
-        MergeableOutputCapability().on_output_validate_error(
-            _ctx(), output_context=MagicMock(output_type=output_type), output="", error=error
+        WordedRetryCapability().on_output_validate_error(
+            SimpleNamespace(partial_output=False),  # type: ignore[arg-type]
+            output_context=MagicMock(output_type=output_type),
+            output="",
+            error=error,
         )
     )
 
 
-class TestTheMerge:
-    def test_objects_back_to_back_merge_in_order_through_the_schema(self) -> None:
-        merged = merge_outputs('{"notes": ["a"]}\n {"notes": ["b", "c"]}', _Notes)
-
-        assert merged == '{"notes":["a","b","c"]}'
-
-    def test_the_text_is_kept_as_written(self) -> None:
-        assert merge_outputs('{"notes": ["I’ve"]}{"notes": []}', _Notes) == '{"notes":["I’ve"]}'
-
-    def test_each_object_is_validated_as_json_like_pydantic_ai_does(self) -> None:
-        one = '{"at": ["2026-10-19T00:00:00"]}'
-
-        merged = merge_outputs(one + one, _Stamped)
-
-        assert merged == '{"at":["2026-10-19T00:00:00","2026-10-19T00:00:00"]}'
-
-    def test_the_merge_is_serialised_by_alias(self) -> None:
-        merged = merge_outputs('{"Notes": ["a"]}{"Notes": ["b"]}', _Aliased)
-
-        assert merged == '{"Notes":["a","b"]}'
-
-    def test_a_merge_the_schema_refuses_is_left_to_validation(self) -> None:
-        assert merge_outputs('{"notes": ["a", "b"]}{"notes": ["c"]}', _Capped) is None
-
-    @pytest.mark.parametrize(
-        "raw",
-        [
-            '{"notes": []}',
-            '{"notes": []} ',
-            '{"notes": []}Done.',
-            '{"notes": []}{"notes": [',
-            '{"notes": []}{"other": []}',
-            '{"notes": ["a"]}{"other": []}{"notes": ["b"]}',
-            '{"notes": []}[]',
-            '{"notes": []} {"notes": []}',
-            '{"notes": []}{"notes": [' + "9" * 5000 + "]}",
-            '{"notes": []}' + "[" * 100_000,
-            "",
-        ],
-        ids=[
-            "one object",
-            "one object, trailing space",
-            "trailing prose",
-            "truncated second object",
-            "an object that does not validate",
-            "one that does not validate between two that do",
-            "not an object",
-            "not JSON whitespace between",
-            "an int past the digit limit",
-            "nesting past the recursion limit",
-            "empty",
-        ],
-    )
-    def test_anything_but_several_valid_objects_is_left_to_validation(self, raw: str) -> None:
-        assert merge_outputs(raw, _Notes) is None
-
-
-class TestTheMergeHook:
-    raw = '{"notes": ["a"]}{"notes": ["b"]}'
-
-    def test_a_split_mergeable_output_is_merged(self) -> None:
-        assert _before(_Notes, self.raw) == '{"notes":["a","b"]}'
-
-    def test_another_output_type_is_left_alone(self) -> None:
-        assert _before(str, self.raw) == self.raw
-
-    def test_partial_output_is_left_alone(self) -> None:
-        assert _before(_Notes, self.raw, partial=True) == self.raw
-
-    def test_tool_arguments_are_left_alone(self) -> None:
-        args = {"notes": []}
-
-        assert _before(_Notes, args) is args
+class TestTheOutputToolName:
+    def test_the_name_is_the_one_persisted_histories_carry(self) -> None:
+        """Every recorded answer, and every route that served a non-strict tool, used it."""
+        assert OUTPUT_TOOL_NAME == "final_result"
 
 
 class TestAnUnreadableOutput:
@@ -174,7 +68,10 @@ class TestAnUnreadableOutput:
         lines = raised.value.message.splitlines()
         assert lines[0] == "Your reply could not be read, so none of it was used."
         assert lines[1].startswith("- Invalid JSON: trailing characters")
-        assert lines[2] == "Resend your whole reply as exactly ONE JSON object."
+        assert lines[2] == f"Send your whole reply again as one call to {OUTPUT_TOOL_NAME}."
+        assert len(lines) == 3
+        assert "JSON object" not in raised.value.message
+        assert "ONE" not in raised.value.message
 
     def test_a_field_error_is_located_without_the_input(self) -> None:
         text = _Notes.unreadable_output_error(_parse_error('{"notes": "rejected-input"}'))
@@ -258,7 +155,24 @@ class TestInARealRun:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         output, retry_prompts = _openai_run(
-            monkeypatch, [ToolCallPart(tool_name="final_result", args={"notes": "a"})]
+            monkeypatch, [ToolCallPart(tool_name=OUTPUT_TOOL_NAME, args={"notes": "a"})]
+        )
+
+        assert len(retry_prompts) == 1
+        assert "Your reply could not be read, so none of it was used." in retry_prompts[0]
+        assert output == _Notes(notes=["fixed"])
+
+    def test_two_objects_in_one_output_tool_call_are_never_merged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Arguments delivered as a string, the shape OpenAI-compatible adapters send.
+
+        ``{...}{...}`` does not parse, so the call is retried as unreadable; folding the
+        two objects into one answer would act on a reply the model never sent.
+        """
+        args = '{"notes": ["a"]}{"notes": ["b"]}'
+        output, retry_prompts = _openai_run(
+            monkeypatch, [ToolCallPart(tool_name=OUTPUT_TOOL_NAME, args=args)]
         )
 
         assert len(retry_prompts) == 1

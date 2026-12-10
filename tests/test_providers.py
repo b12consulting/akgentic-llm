@@ -15,6 +15,7 @@ from pydantic_ai.retries import AsyncHTTPX2TenacityTransport
 from akgentic.llm import config as config_module
 from akgentic.llm import providers
 from akgentic.llm.config import ModelConfig, OpenRouterRouting
+from akgentic.llm.output import OUTPUT_TOOL_NAME
 from akgentic.llm.providers import (
     _is_retryable_http_error,
     _is_retryable_status,
@@ -74,52 +75,52 @@ class TestSupportsNativeOutput:
     """Unit tests for _supports_native_output predicate (AC: 1)."""
 
     def test_openai_supports_native_output(self) -> None:
-        """OpenAI provider supports native structured output."""
+        """OpenAI provider enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="openai", model="gpt-4o")
         assert _supports_native_output(config) is True
 
     def test_openai_chat_supports_native_output(self) -> None:
-        """OpenAI chat (legacy Chat Completions) provider supports native output."""
+        """OpenAI chat (legacy Chat Completions) enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="openai-chat", model="gpt-4o")
         assert _supports_native_output(config) is True
 
     def test_azure_supports_native_output(self) -> None:
-        """Azure provider supports native structured output."""
+        """Azure provider enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="azure", model="gpt-4o")
         assert _supports_native_output(config) is True
 
     def test_azure_chat_supports_native_output(self) -> None:
-        """Azure chat (legacy Chat Completions) provider supports native output."""
+        """Azure chat (legacy Chat Completions) enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="azure-chat", model="gpt-4o")
         assert _supports_native_output(config) is True
 
     def test_anthropic_supports_native_output(self) -> None:
-        """Anthropic provider supports native structured output."""
+        """Anthropic provider enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="anthropic", model="claude-3-5-sonnet-20241022")
         assert _supports_native_output(config) is True
 
     def test_nvidia_openai_model_supports_native_output(self) -> None:
-        """NVIDIA with openai/* prefix supports native output."""
+        """NVIDIA with openai/* prefix enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="nvidia", model="openai/gpt-4o-mini")
         assert _supports_native_output(config) is True
 
     def test_nvidia_non_openai_model_no_native_output(self) -> None:
-        """NVIDIA with non-openai models does not support native output."""
+        """NVIDIA with non-openai models gets a non-strict output tool."""
         config = ModelConfig(provider="nvidia", model="meta/llama-3.1-70b-instruct")
         assert _supports_native_output(config) is False
 
     def test_openrouter_openai_route_supports_native_output(self) -> None:
-        """OpenRouter openai/* route supports native output."""
+        """OpenRouter openai/* route enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="openrouter", model="openai/gpt-4o")
         assert _supports_native_output(config) is True
 
     def test_openrouter_google_route_supports_native_output(self) -> None:
-        """OpenRouter google/* route supports native output."""
+        """OpenRouter google/* route enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
         assert _supports_native_output(config) is True
 
     def test_openrouter_xai_route_supports_native_output(self) -> None:
-        """OpenRouter x-ai/* route supports native output."""
+        """OpenRouter x-ai/* route enforces a JSON schema (strict output tool)."""
         config = ModelConfig(provider="openrouter", model="x-ai/grok-4")
         assert _supports_native_output(config) is True
 
@@ -137,7 +138,7 @@ class TestSupportsNativeOutput:
         "model", ["openai/gpt-3.5-turbo", "openai/gpt-5.6-luna", "openai/gpt-oss-120b:free"]
     )
     def test_openrouter_gpt_route_supports_native_output(self, model: str) -> None:
-        """Every GPT route is native, including future generations."""
+        """Every GPT route enforces a JSON schema, including future generations."""
         config = ModelConfig(provider="openrouter", model=model)
         assert _supports_native_output(config) is True
 
@@ -145,7 +146,7 @@ class TestSupportsNativeOutput:
         "model", ["google/gemma-4-31b-it", "~google/gemma-4-latest"]
     )
     def test_openrouter_open_weights_family_no_native_output(self, model: str) -> None:
-        """An open-weights family under a native vendor stays prompt-based."""
+        """An open-weights family under a schema-enforcing vendor gets a non-strict output tool."""
         config = ModelConfig(provider="openrouter", model=model)
         assert _supports_native_output(config) is False
 
@@ -155,22 +156,22 @@ class TestSupportsNativeOutput:
         assert _supports_native_output(config) is False
 
     def test_openrouter_deepseek_route_no_native_output(self) -> None:
-        """OpenRouter deepseek/* route does not support native output."""
+        """OpenRouter deepseek/* route gets a non-strict output tool."""
         config = ModelConfig(provider="openrouter", model="deepseek/deepseek-chat")
         assert _supports_native_output(config) is False
 
     def test_openrouter_anthropic_route_no_native_output(self) -> None:
-        """OpenRouter anthropic/* route does not support native output."""
+        """OpenRouter anthropic/* route gets a non-strict output tool."""
         config = ModelConfig(provider="openrouter", model="anthropic/claude-sonnet-4")
         assert _supports_native_output(config) is False
 
     def test_openrouter_qwen_route_no_native_output(self) -> None:
-        """OpenRouter qwen/* route does not support native output."""
+        """OpenRouter qwen/* route gets a non-strict output tool."""
         config = ModelConfig(provider="openrouter", model="qwen/qwen3.8-flash")
         assert _supports_native_output(config) is False
 
     def test_openrouter_meta_route_no_native_output(self) -> None:
-        """OpenRouter openrouter/* meta-routes do not support native output."""
+        """OpenRouter openrouter/* meta-routes get a non-strict output tool."""
         config = ModelConfig(provider="openrouter", model="openrouter/auto")
         assert _supports_native_output(config) is False
 
@@ -180,12 +181,12 @@ class TestSupportsNativeOutput:
         assert _supports_native_output(config) is False
 
     def test_google_gla_no_native_output(self) -> None:
-        """Google GLA provider does not support native output."""
+        """Google GLA provider gets a non-strict output tool."""
         config = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
         assert _supports_native_output(config) is False
 
     def test_mistral_no_native_output(self) -> None:
-        """Mistral provider does not support native output."""
+        """Mistral provider gets a non-strict output tool."""
         config = ModelConfig(provider="mistral", model="mistral-large-latest")
         assert _supports_native_output(config) is False
 
@@ -212,7 +213,9 @@ class TestGetOutputType:
         ("provider", "model"),
         [
             ("openai", "gpt-4o"),
+            ("openai-chat", "gpt-4o"),
             ("azure", "gpt-4o"),
+            ("azure-chat", "gpt-4o"),
             ("anthropic", "claude-3-5-sonnet-20241022"),
             ("nvidia", "openai/gpt-4o-mini"),
             ("openrouter", "google/gemini-2.5-flash"),
@@ -227,30 +230,42 @@ class TestGetOutputType:
         assert isinstance(result, ToolOutput)
         assert result.output is _TestModel
         assert result.strict is True
+        assert result.name == OUTPUT_TOOL_NAME
 
-    def test_google_gla_returns_raw_type(self) -> None:
-        """Google GLA returns raw type without wrapper."""
-        config = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
+    @pytest.mark.parametrize(
+        "config",
+        [
+            ModelConfig(provider="google-gla", model="gemini-2.0-flash"),
+            ModelConfig(provider="mistral", model="mistral-large-latest"),
+            ModelConfig(provider="nvidia", model="meta/llama-3.1-70b-instruct"),
+            ModelConfig(provider="openrouter", model="deepseek/deepseek-chat"),
+            # The route of the #183 recurrence: a thinking anthropic/* route, on which a
+            # raw type resolves to a text answer.
+            ModelConfig(
+                provider="openrouter", model="anthropic/claude-sonnet-4", reasoning_effort="high"
+            ),
+        ],
+        ids=lambda c: f"{c.provider}:{c.model}",
+    )
+    def test_any_other_provider_wraps_with_a_non_strict_output_tool(
+        self, config: ModelConfig
+    ) -> None:
+        """Every other route still answers through an output tool, with strict unset."""
         result = get_output_type(config, _TestModel)
-        assert result is _TestModel
+        assert isinstance(result, ToolOutput)
+        assert result.output is _TestModel
+        assert result.strict is None
+        assert result.name == OUTPUT_TOOL_NAME
 
-    def test_mistral_returns_raw_type(self) -> None:
-        """Mistral returns raw type without wrapper."""
-        config = ModelConfig(provider="mistral", model="mistral-large-latest")
-        result = get_output_type(config, _TestModel)
-        assert result is _TestModel
+    def test_str_passes_through(self) -> None:
+        """A str answer is text, so str is returned unwrapped."""
+        config = ModelConfig(provider="openai", model="gpt-4o")
+        assert get_output_type(config, str) is str
 
-    def test_nvidia_non_openai_returns_raw_type(self) -> None:
-        """NVIDIA with non-openai models returns raw type."""
-        config = ModelConfig(provider="nvidia", model="meta/llama-3.1-70b-instruct")
-        result = get_output_type(config, _TestModel)
-        assert result is _TestModel
-
-    def test_openrouter_deepseek_route_returns_raw_type(self) -> None:
-        """OpenRouter deepseek/* route returns raw type."""
-        config = ModelConfig(provider="openrouter", model="deepseek/deepseek-chat")
-        result = get_output_type(config, _TestModel)
-        assert result is _TestModel
+    def test_none_passes_through(self) -> None:
+        """No output type stays no output type."""
+        config = ModelConfig(provider="openai", model="gpt-4o")
+        assert get_output_type(config, None) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1354,7 +1369,7 @@ class TestCreateModelFallbackChain:
     def _acme_chain() -> ModelConfig:
         """A homogeneous openai -> anthropic -> azure chain.
 
-        All three support native structured output, so ModelConfig's homogeneity
+        All three enforce a JSON schema (strict output tool), so ModelConfig's homogeneity
         guard accepts the chain and these tests exercise create_model rather than
         the validator.
         """

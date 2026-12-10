@@ -8,13 +8,14 @@ from typing import Any, TypeVar, get_type_hints
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from pydantic_ai import BinaryContent
 from pydantic_ai.exceptions import UsageLimitExceeded, UserError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -38,8 +39,8 @@ from akgentic.llm import (
     ContextManager,
     EventSourcingCapability,
     LifetimeBudgetCapability,
+    OUTPUT_TOOL_NAME,
     LimitRecoveryCapability,
-    MergeableOutputCapability,
     ModelConfig,
     ModelSwitchError,
     ReactAgent,
@@ -49,6 +50,7 @@ from akgentic.llm import (
     RuntimeConfig,
     UsageLimitError,
     UserPrompt,
+    WordedRetryCapability,
 )
 from akgentic.llm.capabilities import DEFAULT_CONCLUSION_REASON
 from akgentic.llm.compaction import SummarizingCompaction
@@ -351,7 +353,7 @@ class TestReactAgentInit:
             CompactionCapability,
             EventSourcingCapability,
             LimitRecoveryCapability,
-            MergeableOutputCapability,
+            WordedRetryCapability,
         ]
         start = types.index(LifetimeBudgetCapability)
         assert types[start : start + len(expected)] == expected
@@ -528,9 +530,9 @@ class TestReactAgentEndStrategyRetryWins:
         from pydantic_ai.messages import ModelResponse, ToolCallPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-        # google-gla is a non-native provider: get_output_type() returns the raw
-        # BaseModel unwrapped, so pydantic-ai uses tool-based (ToolOutput) output --
-        # the model must emit a discrete output ToolCallPart, matching the scenario.
+        # google-gla enforces no JSON schema: get_output_type() returns a non-strict
+        # ToolOutput, so the model must emit a discrete output ToolCallPart, matching
+        # the scenario.
         # The API key is never dereferenced: FunctionModel replaces the real model
         # before any run happens.
         monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
@@ -592,6 +594,108 @@ class TestReactAgentEndStrategyRetryWins:
         # `final_result`, and the graph loops for a second model turn.
         assert call_count == 2
         assert result == RouteDecision(target="billing")
+
+
+class TestReactAgentEndStrategyOrdering:
+    """The configured end strategy reaches pydantic-ai, and each keeps its meaning.
+
+    One response carries an output-tool call and a function-tool call; what runs, and in
+    which order, is the strategy's whole contract.
+    """
+
+    @staticmethod
+    def _agent(monkeypatch: pytest.MonkeyPatch, end_strategy: str, result_type: type) -> ReactAgent:
+        # google-gla enforces no JSON schema, so the output is a non-strict output tool.
+        # The API key is never dereferenced: FunctionModel replaces the real model.
+        monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+        config = ReactAgentConfig(
+            model_cfg=ModelConfig(provider="google-gla", model="gemini-2.0-flash"),
+            runtime_cfg=RuntimeConfig(end_strategy=end_strategy),  # type: ignore[arg-type]
+        )
+        return ReactAgent(config=config, result_type=result_type)
+
+    @pytest.mark.asyncio
+    async def test_early_skips_the_function_tool_emitted_beside_a_valid_output(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """'early': the output validates, the run ends after one request, the tool never ran."""
+
+        class RouteDecision(BaseModel):
+            target: str
+
+        agent = self._agent(monkeypatch, "early", RouteDecision)
+        tool_runs = 0
+
+        @agent.pydantic_agent.tool_plain
+        def side_tool(value: str) -> str:
+            nonlocal tool_runs
+            tool_runs += 1
+            return "done"
+
+        requests = 0
+
+        def stub_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal requests
+            requests += 1
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name=info.output_tools[0].name,
+                        args={"target": "billing"},
+                        tool_call_id="out-1",
+                    ),
+                    ToolCallPart(tool_name="side_tool", args={"value": "x"}, tool_call_id="fn-1"),
+                ]
+            )
+
+        with agent.pydantic_agent.override(model=FunctionModel(stub_model)):
+            result = await agent.run("route this")
+
+        assert result == RouteDecision(target="billing")
+        assert requests == 1
+        assert tool_runs == 0
+
+    @pytest.mark.asyncio
+    async def test_graceful_completes_the_tools_emitted_before_the_output_first(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """'graceful': a slow function tool emitted first completes before the output validates."""
+        log: list[str] = []
+
+        class Logged(BaseModel):
+            target: str
+
+            @model_validator(mode="after")
+            def _record(self) -> "Logged":
+                log.append("output validated")
+                return self
+
+        agent = self._agent(monkeypatch, "graceful", Logged)
+
+        @agent.pydantic_agent.tool_plain
+        async def slow_tool(value: str) -> str:
+            await asyncio.sleep(0.05)
+            log.append("tool done")
+            return "done"
+
+        def stub_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(tool_name="slow_tool", args={"value": "x"}, tool_call_id="fn-1"),
+                    ToolCallPart(
+                        tool_name=info.output_tools[0].name,
+                        args={"target": "billing"},
+                        tool_call_id="out-1",
+                    ),
+                ]
+            )
+
+        with agent.pydantic_agent.override(model=FunctionModel(stub_model)):
+            result = await agent.run("route this")
+        order = list(log)  # before the comparison below builds one more instance
+
+        assert order == ["tool done", "output validated"]
+        assert result == Logged(target="billing")
 
 
 class TestReactAgentRun:
@@ -1755,7 +1859,7 @@ def _tool_capturing_model(seen: dict[str, list[str]]) -> FunctionModel:
 
 
 class TestReactAgentConcludeWithoutTools:
-    """conclude_without_tools(): one follow-up run, no tools, its own budget."""
+    """conclude_without_tools(): one follow-up run, no function tools, its own budget."""
 
     async def test_conclusion_offers_the_model_no_tools(self, minimal_config):
         """The conclusion run reaches the model with an empty tool list (AC #9).
@@ -1787,12 +1891,13 @@ class TestReactAgentConcludeWithoutTools:
 
         assert seen["tools"] == ["weather_lookup"]
 
-    async def test_conclusion_carries_its_own_single_request_limit(self):
-        """The conclusion is bounded by request_limit=1, never the config tier (AC #10).
+    async def test_conclusion_carries_its_own_two_request_limit(self):
+        """The conclusion is bounded by request_limit=2, never the config tier (AC #10).
 
-        The configured run tier is 7, so this distinguishes "uses its own budget"
-        from "uses whichever budget is set" — including the budget that was just
-        exhausted, which is the one it must not inherit.
+        Two, not one: the second request exists only for the text-answer retry of a
+        structured conclusion. The configured run tier is 7, so this distinguishes
+        "uses its own budget" from "uses whichever budget is set" — including the
+        budget that was just exhausted, which is the one it must not inherit.
         """
         config = ReactAgentConfig(
             model_cfg=ModelConfig(provider="openai", model="gpt-4o"),
@@ -1804,7 +1909,7 @@ class TestReactAgentConcludeWithoutTools:
         with patch.object(agent._pydantic_agent, "iter", side_effect=_capturing_stub_run(captured)):
             await agent.conclude_without_tools("wrap it up")
 
-        assert captured["usage_limits"].request_limit == 1
+        assert captured["usage_limits"].request_limit == 2
 
     async def test_reason_reaches_the_model_as_the_user_prompt(self, minimal_config):
         """``reason`` is the run's prompt, not a log line (AC #11)."""
@@ -2289,7 +2394,59 @@ class TestReactAgentLimitRecovery:
             result = await agent.run("do the thing", output_type=Verdict)
 
         assert result == Verdict(answer="concluded")
-        assert conclusion_output_tools == [[("final_result", strict)]]
+        assert conclusion_output_tools == [[(OUTPUT_TOOL_NAME, strict)]]
+
+    async def test_a_structured_conclusion_pays_one_text_answer_retry(self, monkeypatch):
+        """A conclusion answering in text first is asked once for the output tool, and answers.
+
+        A route that cannot force a tool call (one that thinks) may answer a structured
+        output in text. pydantic-ai then spends a request on "Please include your response
+        in a tool call." With one request the conclusion breaches at once and the turn
+        surfaces the original breach; the second request is what that retry costs.
+        """
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+        class Verdict(BaseModel):
+            answer: str
+
+        config = ReactAgentConfig(
+            model_cfg=ModelConfig(provider="openai", model="gpt-4o"),
+            run_usage_limits=RunUsageLimits(tool_calls_limit=1),
+        )
+        agent = ReactAgent(config=config, tools=[weather_lookup])
+        conclusion_requests: list[list[ModelMessage]] = []
+
+        def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if info.function_tools:
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(tool_name="weather_lookup", args={"city": "Paris"}),
+                        ToolCallPart(tool_name="weather_lookup", args={"city": "Lyon"}),
+                    ]
+                )
+            conclusion_requests.append(list(messages))
+            if len(conclusion_requests) == 1:
+                return ModelResponse(parts=[TextPart(content='{"answer": "in text"}')])
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name=info.output_tools[0].name, args={"answer": "concluded"}
+                    )
+                ]
+            )
+
+        with agent.pydantic_agent.override(model=FunctionModel(stub)):
+            result = await agent.run("do the thing", output_type=Verdict)
+
+        assert result == Verdict(answer="concluded")
+        assert len(conclusion_requests) == 2
+        retries = [
+            part.model_response()
+            for part in conclusion_requests[1][-1].parts
+            if isinstance(part, RetryPromptPart)
+        ]
+        assert len(retries) == 1
+        assert "tool call" in retries[0]
 
     async def test_a_breach_inside_the_conclusion_does_not_conclude_again(self):
         """The recursion guard, asserted rather than commented (AC #10).
@@ -3921,8 +4078,9 @@ def _output_mode_stub(key: str):
 
     Every structured output is an output tool (ADR-027); the output tool's ``strict``
     flag is the direct observable of the type pydantic-ai was handed: ``True`` for the
-    strict ``ToolOutput`` wrapper, unset for a raw Pydantic model on a provider that
-    enforces no schema.
+    strict ``ToolOutput`` wrapper, unset for a non-strict ``ToolOutput`` on a provider
+    that enforces no schema. The ``TextPart`` branch serves ``str`` result types, which
+    still answer in text.
     """
 
     def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -3944,8 +4102,8 @@ class TestReactAgentOutputTypeFollowsTheActiveModel:
 
         Constructed on ``openai``, so the ``Agent``'s constructor ``output_type`` is
         ``ToolOutput(_SwitchAnswer, strict=True)``. After switching to ``google-gla`` —
-        which enforces no schema — a ``run(output_type=None)`` must use the UNWRAPPED
-        type. Before this story ``_run_with_limits`` passed ``output_type=None`` on this
+        which enforces no schema — a ``run(output_type=None)`` must use a non-strict
+        output tool. Before this story ``_run_with_limits`` passed ``output_type=None`` on this
         path, pydantic-ai fell back to the constructor's wrapper, and the run went out
         with a strict schema against a provider that does not support it.
         """

@@ -48,7 +48,7 @@ from .event import (
     LlmSystemPromptEvent,
     LlmUsageEvent,
 )
-from .output import MergeableOutputCapability
+from .output import WordedRetryCapability
 from .pricing import aggregate_usage
 from .providers import create_http_client, create_model, get_output_type
 
@@ -141,12 +141,12 @@ class ReactAgent:
                 They are NOT forwarded unchanged: five internal capabilities —
                 LifetimeBudgetCapability, then CompactionCapability, then
                 EventSourcingCapability, then LimitRecoveryCapability, then
-                MergeableOutputCapability — are mounted ahead of them, because those
+                WordedRetryCapability — are mounted ahead of them, because those
                 five own the agent-lifetime budget, auto-compaction, persistence,
                 system-prompt recording, the run-tier recovery decision (whether a
                 breached turn concludes instead of raising — see `limit_recovery`
-                below) and the merge of a split MergeableOutput for every run this
-                agent drives.
+                below) and the worded retry of an unreadable WordedRetryOutput for
+                every run this agent drives.
                 The budget is outermost so a run it refuses reaches none of the others —
                 including the summarizer LLM call.
                 That is the MOUNT order, and it is a default rather than a guarantee:
@@ -279,9 +279,9 @@ class ReactAgent:
             self._compactor,
             EventSourcingCapability(context=self._context),
             self._limit_recovery,
-            # Ahead of the caller's: its before_output_validate merges a split output
-            # before any caller capability reads it.
-            MergeableOutputCapability(),
+            # Words the retry of an unreadable WordedRetryOutput; a no-op for any other
+            # output type.
+            WordedRetryCapability(),
             *(capabilities or []),
         ]
 
@@ -450,8 +450,11 @@ class ReactAgent:
             deps: Optional dependency object (must match deps_type)
             output_type: Optional per-call output type override. Wrapped with
                 get_output_type() against the model **active for this run**, so a
-                switched-to provider gets its own strategy (a strict ToolOutput for
-                OpenAI/Azure/Anthropic, the raw type for others). When None, the
+                switched-to provider gets its own strategy: a strict ToolOutput on the
+                routes ``_supports_native_output`` admits (OpenAI, Azure on the
+                Responses and the Chat Completions API, Anthropic, NVIDIA ``openai/*``
+                and the OpenRouter allowlist), a non-strict ToolOutput on every other
+                route. When None, the
                 result_type set at construction is wrapped the same way — through the
                 active model, not through the wrapper the constructor computed.
 
@@ -479,7 +482,7 @@ class ReactAgent:
     async def conclude_without_tools(
         self, reason: str, *, deps: Any = None, output_type: type[Any] | None = None
     ) -> Any:
-        """Turn an interrupted turn into an answer: one follow-up run, no tools.
+        """Turn an interrupted turn into an answer: one follow-up run, no function tools.
 
         **Mechanism only** — nothing here decides *whether* to conclude; that policy
         lives in ``LimitRecoveryCapability``'s seam, and ``run()`` drives this method
@@ -490,15 +493,20 @@ class ReactAgent:
         ``_run_with_limits``' recovery off, so a breach *during* a conclusion raises
         rather than starting a second one.
 
-        The tools are removed with ``override(tools=[], toolsets=[])``, the only
-        construct that *replaces* what is registered: a per-run ``toolsets=[]`` is
+        The function tools are removed with ``override(tools=[], toolsets=[])``, the
+        only construct that *replaces* what is registered: a per-run ``toolsets=[]`` is
         documented as **additional** toolsets and would leave every tool in place, so
         the conclusion would happily call one. "Zero tool calls" is also not
-        expressible as a limit — ``tool_calls_limit`` is ``gt=0``.
+        expressible as a limit — ``tool_calls_limit`` is ``gt=0``. The output tool,
+        ``OUTPUT_TOOL_NAME``, is not a function tool and stays callable: a structured
+        conclusion answers through it.
 
-        The run carries its own ``RunUsageLimits(run_request_limit=1)`` rather than
-        the budget that was just exhausted; with no tools available, one request is
-        what the turn needs. It still goes through the normal agent-tier pre-flight,
+        The run carries its own ``RunUsageLimits(run_request_limit=2)`` rather than
+        the budget that was just exhausted. The second request exists only for the
+        text-answer retry: a structured conclusion that answers in text on a route
+        that cannot force a tool call is asked once to call the output tool. A ``str``
+        conclusion answers in text and never retries. It still goes through the normal
+        agent-tier pre-flight,
         so an agent that has *also* spent its lifetime budget raises
         ``AgentUsageLimitError`` from here. That is the caller's signal to stop
         trying, not a defect to swallow — the lifetime counter is what bounds the
@@ -522,12 +530,12 @@ class ReactAgent:
         Raises:
             AgentUsageLimitError: If the agent-lifetime budget rejects this call
                 pre-flight. Terminal — do not retry.
-            RunUsageLimitError: If even the single-request conclusion breaches a
-                run-tier limit.
+            RunUsageLimitError: If even the conclusion breaches a run-tier limit — a
+                structured answer still missing after its one text-answer retry.
         """
         with self._pydantic_agent.override(tools=[], toolsets=[]):
             return await self._run_with_limits(
-                reason, deps, output_type, RunUsageLimits(run_request_limit=1)
+                reason, deps, output_type, RunUsageLimits(run_request_limit=2)
             )
 
     def conclude_without_tools_sync(
