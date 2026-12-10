@@ -53,8 +53,8 @@ call any LLM without coupling to a specific vendor or framework primitive.
   the fallback (see [Run-loop capabilities](#run-loop-capabilities)) — and, when a run-tier
   breach is *not* recovered, translates pydantic-ai's `UsageLimitExceeded` into a framework-local
   `RunUsageLimitError` — one of the two tiers under the exported base `UsageLimitError`. By
-  default the breach **is** recovered: the turn degrades into one tool-free conclusion and
-  `run()` returns its answer (see [Usage limits](#usage-limits) and
+  default the breach **is** recovered: the turn degrades into one conclusion without function
+  tools and `run()` returns its answer (see [Usage limits](#usage-limits) and
   [Run-tier recovery](#run-tier-recovery))
 - **Provider abstraction** — `create_model()` dispatches to one of seven provider factories
   (OpenAI, Azure, Anthropic, Google, Mistral, NVIDIA, OpenRouter), wrapping the result in pydantic-ai's
@@ -302,7 +302,7 @@ Five consequences worth knowing before you set it:
   agent stuck in a failing loop therefore still runs out of lifetime budget, which is the
   point: both limits mean "this agent is burning too many turns".
 - **A rescued turn costs TWO units, not one.** When a run-tier breach is recovered
-  (see [Run-tier recovery](#run-tier-recovery)), the tool-free conclusion is a *sibling run*
+  (see [Run-tier recovery](#run-tier-recovery)), the conclusion is a *sibling run*
   through the same capability stack and pays the same agent-tier pre-flight as any other. So one
   `run()` call that breaches consumes two units of this budget, and a workload that breaches
   often buys half as many turns as one that never does. Size `agent_request_limit` accordingly.
@@ -373,7 +373,7 @@ writing an `except RunUsageLimitError`.
   migrate and nothing is deprecated here.
 - **`RunUsageLimitError`** — one `run()` call exhausted its `RunUsageLimits` budget.
   **Recovered by default rather than raised**: the mounted `LimitRecoveryCapability` decides the
-  turn concludes, `run()` drives one tool-free conclusion and returns *that* answer. This class
+  turn concludes, `run()` drives one conclusion without function tools and returns *that* answer. This class
   reaches the caller only when the recovery seam **declines**, or when the conclusion it asked
   for failed or produced nothing usable. See [Run-tier recovery](#run-tier-recovery) for the
   seam, and the paragraphs below for what it means for existing code.
@@ -394,7 +394,7 @@ from akgentic.llm import AgentUsageLimitError, RunUsageLimitError, UsageLimitErr
 
 try:
     # A run-tier breach usually does NOT arrive here as an exception: the default policy
-    # concludes the turn, and `answer` is that tool-free conclusion's output.
+    # concludes the turn, and `answer` is that conclusion's output.
     answer = await agent.run("...")
 except RunUsageLimitError:
     ...  # recovery declined, or its conclusion failed — the turn produced nothing usable
@@ -1093,7 +1093,7 @@ of your own:
 | `LifetimeBudgetCapability(limits=…)` | The agent-**lifetime** budget — one run count and three token caps. Refuses a spent agent before the wrapped run does anything, then folds what the run burned into the lifetime total | `wrap_run`'s head (both refusals — the only enforcement site), `wrap_run`'s `finally` (the usage fold, so tokens a *failed* run burned still count) |
 | `CompactionCapability(strategy=…, context=…, threshold_fn=…, event_factory=…)` | Folds the conversation when provider-reported input tokens cross the armed threshold, applying the result to `ContextManager` **and** to the run's own history | `wrap_run`'s head — once per run by construction: it keeps no per-run state and overrides no `for_run` |
 | `EventSourcingCapability(context=…)` | Hands every message a run produces to `ContextManager.add_message()`, exactly once, in run order; records the run's system-prompt rendering | `after_node_run` (steady state, keeps emission incremental), `before_node_run` (re-anchors the live history), `wrap_run`'s `finally` (closing sweep + system-prompt recording) |
-| `LimitRecoveryCapability()` | The run-tier recovery **policy** — on a `UsageLimitExceeded`, whether the turn degrades into a tool-free conclusion and with what prompt. It only *decides* and records; the conclusion is a sibling run driven by whoever mounted it. Anything that is not a `UsageLimitExceeded` passes straight through without consulting the seam | `on_run_error` — always re-raises, never returns a result to suppress the error |
+| `LimitRecoveryCapability()` | The run-tier recovery **policy** — on a `UsageLimitExceeded`, whether the turn degrades into a conclusion without function tools and with what prompt. It only *decides* and records; the conclusion is a sibling run driven by whoever mounted it. Anything that is not a `UsageLimitExceeded` passes straight through without consulting the seam | `on_run_error` — always re-raises, never returns a result to suppress the error |
 | `WordedRetryCapability()` | Words the retry when a `WordedRetryOutput` cannot be read; a no-op for any other output type — see [A reply that cannot be read](#a-reply-that-cannot-be-read) | `on_output_validate_error` |
 
 **Ordering.** The stack is
@@ -1273,7 +1273,7 @@ mounted `outermost` gets the first word on the way in and the *last* word on the
 | `after_model_request` | transform | each model response | `ModelResponse` | replaces the response; `ModelRetry` rejects it |
 | `before_tool_validate` / `after_tool_validate` | transform | per tool call, arg parsing | raw args / validated args | rewrites arguments |
 | `before_tool_execute` / `after_tool_execute` | transform | per tool call, execution | validated args / the tool's return | rewrites arguments or the result |
-| `before_output_validate` | transform | **structured output only**, before parsing | the raw text (or the raw tool arguments) | rewrites the raw output; `ModelRetry` sends it back |
+| `before_output_validate` | transform | **structured output only**, before parsing | the raw output-tool arguments (raw text only under a text output mode) | rewrites the raw output; `ModelRetry` sends it back |
 | `on_output_validate_error` | error | parsing or validation failed | the raw output and the error | **raise** to propagate — a `ModelRetry` becomes the retry prompt — **return** a value to recover |
 | `after_output_validate` | transform | validation succeeded | the parsed value | replaces it; `ModelRetry` sends it back |
 | `before_output_process` / `after_output_process` | transform | **every** output type | the output | rewrites the final value |
@@ -1407,7 +1407,7 @@ async def handle_limit_exceeded(
 ) -> ConclusionDecision | None: ...
 ```
 
-- **`ConclusionDecision(reason=…)`** asks for one tool-free conclusion, started with `reason` as
+- **`ConclusionDecision(reason=…)`** asks for one conclusion without function tools, started with `reason` as
   its prompt on top of the breached run's history. The default implementation returns
   `ConclusionDecision()`, whose `reason` is `DEFAULT_CONCLUSION_REASON` — **one string, used for
   every kind of run-tier breach.** There is no per-limit wording, and it is not exported from
@@ -1710,7 +1710,7 @@ run, before the run reads its history, and once per run by construction rather t
 deliberately **not** capabilities: `compact()` and `clear_context()` run outside any agent run,
 where a run-scoped hook has no purchase. `compact()` still reaches the same single fold site the
 auto path does, only with no run in flight. And because `conclude_without_tools()` goes through
-the same capability stack as `run()`, the gate fires for a tool-free conclusion exactly as it
+the same capability stack as `run()`, the gate fires for a conclusion exactly as it
 does for a normal turn.
 
 ### Compaction & Clear Events

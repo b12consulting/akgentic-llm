@@ -30,6 +30,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from akgentic.llm import (
+    OUTPUT_TOOL_NAME,
     AgentUsageLimitError,
     AgentUsageLimits,
     CompactionCapability,
@@ -39,7 +40,6 @@ from akgentic.llm import (
     ContextManager,
     EventSourcingCapability,
     LifetimeBudgetCapability,
-    OUTPUT_TOOL_NAME,
     LimitRecoveryCapability,
     ModelConfig,
     ModelSwitchError,
@@ -1187,7 +1187,7 @@ class TestReactAgentRunCountEnforcement:
         for a tool, so the follow-up request pydantic-ai needs is the one refused.
 
         Recovery is declined so the claim stays about ONE run: the default policy answers a
-        breach with a tool-free conclusion, which is a second run through the same stack and
+        breach with a conclusion, which is a second run through the same stack and
         consumes a second unit of the very budget this test counts.
         """
         agent = ReactAgent(
@@ -2135,12 +2135,12 @@ def _breaching_then_concluding_model(
 
 
 def _always_calling_model() -> FunctionModel:
-    """Asks for the same tool on every request, tools or no tools.
+    """Asks for the same function tool on every request, whether it is offered or not.
 
-    The conclusion therefore breaches too: with the toolset overridden away the call names a
-    tool that does not exist, pydantic-ai answers with a retry prompt, and the follow-up
-    request exceeds the conclusion's own ``run_request_limit=1``. That is the recursion
-    guard's scenario.
+    The conclusion therefore breaches too: with the function tools overridden away every
+    call names a tool that does not exist, pydantic-ai answers each with a retry prompt, and
+    the requests keep coming until they exceed the conclusion's own ``run_request_limit=2``.
+    That is the recursion guard's scenario.
     """
 
     def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -2198,7 +2198,7 @@ class _RecordingSeam(LimitRecoveryCapability):
 
 
 class TestReactAgentLimitRecovery:
-    """run() degrades a run-tier breach into a tool-free conclusion, behind the seam."""
+    """run() turns a run-tier breach into a conclusion without function tools, behind the seam."""
 
     async def test_a_run_tier_breach_returns_the_concluded_answer(self):
         """Default policy: the turn answers instead of raising (AC #7).
@@ -2209,7 +2209,7 @@ class TestReactAgentLimitRecovery:
         replaces stayed green while asserting the opposite behaviour.
 
         Three claims, one setup: the conclusion's output is what ``run()`` returns, the
-        conclusion was offered no tools, and it happened exactly once.
+        conclusion was offered no function tools, and it happened exactly once.
         """
         offered: list[list[str]] = []
         agent = ReactAgent(config=_recovery_config(tool_calls_limit=1), tools=[weather_lookup])

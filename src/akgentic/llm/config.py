@@ -751,9 +751,9 @@ class RuntimeConfig(BaseModel):
           tool's ModelRetry suppresses the output, as under 'exhaustive'.
         - 'exhaustive': Every tool runs in parallel, the output tool included, even when a
           result is available (complete data gathering). Under pydantic-ai v2, this strategy
-          also applies a "retry-wins" rule: if a
-          function tool call in the same round as an already-successful output call
-          raises ModelRetry (or fails argument validation), the output is suppressed
+          also applies a "retry-wins" rule: if a function tool call in the same round as
+          an already-successful output call raises ModelRetry (or fails argument
+          validation), the output is suppressed
           and the run continues for another model turn instead of ending immediately.
           v1.107 had no such rule -- an already-successful output always won. The forced extra
           turn counts against run_usage_limits (run_request_limit, total_tokens_limit): a run

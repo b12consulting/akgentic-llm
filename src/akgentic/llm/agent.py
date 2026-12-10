@@ -186,7 +186,7 @@ class ReactAgent:
             limit_recovery: The run-tier recovery policy, as a
                 ``LimitRecoveryCapability`` (or a subclass overriding its
                 ``handle_limit_exceeded`` seam). Defaults to the base class, whose
-                policy is one tool-free conclusion per run-tier breach; a subclass
+                policy is one conclusion without function tools per run-tier breach; a subclass
                 returning ``None`` from the seam restores the pre-recovery contract,
                 where a breach simply raises. This keyword is the ONLY way to mount
                 a subclass: passing one through ``capabilities=`` would mount a
@@ -436,8 +436,8 @@ class ReactAgent:
         ``EventSourcingCapability``'s ``after_node_run`` sweep, not this method.
 
         On a run-tier breach the mounted ``LimitRecoveryCapability`` is consulted:
-        with the default policy the turn degrades into one tool-free conclusion and
-        that conclusion's output is what this returns, instead of raising. A seam
+        with the default policy the turn degrades into one conclusion without function
+        tools, and that conclusion's output is what this returns, instead of raising. A seam
         returning ``None`` restores the raising contract exactly.
 
         **A rescued turn costs TWO units of the agent-lifetime run budget**, not one:
@@ -454,9 +454,9 @@ class ReactAgent:
                 routes ``_supports_native_output`` admits (OpenAI, Azure on the
                 Responses and the Chat Completions API, Anthropic, NVIDIA ``openai/*``
                 and the OpenRouter allowlist), a non-strict ToolOutput on every other
-                route. When None, the
-                result_type set at construction is wrapped the same way — through the
-                active model, not through the wrapper the constructor computed.
+                route. When None, the result_type set at construction is wrapped the
+                same way — through the active model, not through the wrapper the
+                constructor computed.
 
         Returns:
             Agent result output (type matches output_type if given, else result_type)
@@ -506,8 +506,7 @@ class ReactAgent:
         text-answer retry: a structured conclusion that answers in text on a route
         that cannot force a tool call is asked once to call the output tool. A ``str``
         conclusion answers in text and never retries. It still goes through the normal
-        agent-tier pre-flight,
-        so an agent that has *also* spent its lifetime budget raises
+        agent-tier pre-flight, so an agent that has *also* spent its lifetime budget raises
         ``AgentUsageLimitError`` from here. That is the caller's signal to stop
         trying, not a defect to swallow — the lifetime counter is what bounds the
         retry loop by construction.
@@ -579,7 +578,7 @@ class ReactAgent:
         """Shared run core: fold the prompt, convert the run tier, one ``run()`` call.
 
         Everything ``run()`` does, with the run-tier budget as a parameter so the
-        tool-free conclusion can substitute its own without ``run()`` growing a
+        conclusion can substitute its own without ``run()`` growing a
         public knob for it. Reusing this core is what gives the conclusion the same
         pre-flight, the same auto-compaction, the same persistence, the same
         system-prompt recording and the same usage fold — so a conclusion emits an
@@ -595,8 +594,8 @@ class ReactAgent:
             deps: Optional dependency object.
             output_type: Optional per-call output type override.
             limits: The run-tier budget to bound this turn with, or None.
-            allow_recovery: Whether a run-tier breach may degrade into a tool-free
-                conclusion when the mounted seam asks for one. ``run()`` passes
+            allow_recovery: Whether a run-tier breach may degrade into a conclusion
+                when the mounted seam asks for one. ``run()`` passes
                 ``True``; ``conclude_without_tools`` leaves it ``False``, which is
                 the whole of the recursion guard — a conclusion is driven through
                 this same core and must never start another one.
@@ -699,11 +698,11 @@ class ReactAgent:
                 decision.reason, deps=deps, output_type=output_type
             )
         except Exception:
-            logger.exception("Tool-free conclusion failed; surfacing the original breach")
+            logger.exception("Conclusion failed; surfacing the original breach")
             raise RunUsageLimitError(str(breach)) from breach
 
         if output is None or (isinstance(output, str) and not output.strip()):
-            logger.warning("Tool-free conclusion produced no usable output; surfacing the breach")
+            logger.warning("Conclusion produced no usable output; surfacing the breach")
             raise RunUsageLimitError(str(breach)) from breach
         return output
 
