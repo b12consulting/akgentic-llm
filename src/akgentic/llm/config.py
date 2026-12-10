@@ -138,7 +138,7 @@ class ModelConfig(BaseModel):
         ...     max_tokens=1000
         ... )
         >>>
-        >>> # OpenAI GPT-5.6-luna with responses api
+        >>> # OpenAI GPT-4o on the Responses API
         >>> config = ModelConfig(
         ...     provider="openai",
         ...     model="gpt-4o",
@@ -187,7 +187,7 @@ class ModelConfig(BaseModel):
 
     model: str = Field(
         default="gpt-6-luna",
-        description="Model identifier (e.g., gpt-5.2, claude-3-5-sonnet-20241022)",
+        description="Model identifier (e.g., gpt-6-luna, claude-3-5-sonnet-20241022)",
     )
 
     temperature: float | None = Field(
@@ -261,11 +261,12 @@ class ModelConfig(BaseModel):
     def _reject_heterogeneous_output_support(self) -> "ModelConfig":
         """Homogeneous-support: every entry must agree with the primary on schema enforcement.
 
-        The structured-output wrapper is chosen from the primary alone, once, before any
-        request is sent. An entry whose support differs would be served the primary's
-        wrapper — a strict output tool where it enforces no schema, or a non-strict one
-        where it does — and the difference only shows when the primary fails, which is
-        exactly when nobody is watching.
+        A policy, for predictability: one output mode per chain. The output tool is chosen
+        from the primary alone, once, before any request is sent, and pydantic-ai drops
+        ``strict`` silently on a route that does not support it. A mixed chain would
+        therefore run, but its fallback would answer under a different strictness than its
+        primary, and the difference only shows when the primary fails, which is exactly
+        when nobody is watching.
         """
         if not self.fallback_models:
             return self
@@ -276,10 +277,10 @@ class ModelConfig(BaseModel):
             if _supports_native_output(entry) != primary
         ]
         if mismatched:
+            mode = "a strict output tool" if primary else "a non-strict output tool"
             raise ValueError(
-                f"fallback_models must all match the primary's "
-                f"supports_native_output={primary}; mismatched entries: "
-                f"{', '.join(mismatched)}"
+                f"fallback_models must all match the primary's schema enforcement "
+                f"({mode}); mismatched entries: {', '.join(mismatched)}"
             )
         return self
 
@@ -742,13 +743,15 @@ class RuntimeConfig(BaseModel):
             (timeout and retry settings)
 
     Tool Execution Strategies:
-        - 'early': Stops after first successful result (fast path)
-        - 'graceful' (default, ADR-027): Tools run in the order the model emitted them: the
-          function tools that precede the output tool complete before it is validated, and
-          those emitted after it still run. A function tool's ModelRetry suppresses the
-          output, as under 'exhaustive'.
-        - 'exhaustive': Executes all tool calls even when result available (complete data
-          gathering). Under pydantic-ai v2, this strategy also applies a "retry-wins" rule: if a
+        - 'early': An output that validates skips the function tools emitted beside it;
+          their bodies never run (fast path).
+        - 'graceful' (default, ADR-027): The function tools emitted before an output tool
+          complete before it is validated. A pending batch of function tools runs
+          concurrently. Function tools emitted after the output tool still run. A function
+          tool's ModelRetry suppresses the output, as under 'exhaustive'.
+        - 'exhaustive': Every tool runs in parallel, the output tool included, even when a
+          result is available (complete data gathering). Under pydantic-ai v2, this strategy
+          also applies a "retry-wins" rule: if a
           function tool call in the same round as an already-successful output call
           raises ModelRetry (or fails argument validation), the output is suppressed
           and the run continues for another model turn instead of ending immediately.
@@ -785,9 +788,10 @@ class RuntimeConfig(BaseModel):
     end_strategy: Literal["early", "graceful", "exhaustive"] = Field(
         default="graceful",
         description=(
-            "Tool execution strategy: 'early' stops after first result, 'graceful' runs all "
-            "tools in emission order, the output after the tools before it, 'exhaustive' "
-            "runs all tools in parallel"
+            "Tool execution strategy: 'early' skips the function tools emitted beside an "
+            "output that validates; 'graceful' completes the function tools emitted before "
+            "an output tool (a pending batch runs concurrently) before validating it, and "
+            "still runs those emitted after it; 'exhaustive' runs every tool in parallel"
         ),
     )
 
@@ -902,7 +906,7 @@ class ReactAgentConfig(BaseModel):
         ...         total_tokens_limit=50000
         ...     ),
         ...     runtime_cfg=RuntimeConfig(
-        ...         end_strategy="exhaustive",
+        ...         end_strategy="graceful",
         ...         http_client_config=HttpClientConfig(timeout=180.0)
         ...     )
         ... )

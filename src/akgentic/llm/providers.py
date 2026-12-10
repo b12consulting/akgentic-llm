@@ -46,6 +46,7 @@ from pydantic_ai.settings import ModelSettings
 from tenacity import retry_if_exception, stop_after_attempt, wait_random_exponential
 
 from .config import ModelConfig, _supports_native_output
+from .output import OUTPUT_TOOL_NAME
 
 if TYPE_CHECKING:
     from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
@@ -195,26 +196,30 @@ def get_output_type[T](
     answer is ordered against the function tools, and ``end_strategy="graceful"`` runs
     the tools it follows before it ends the run.
 
+    Every structured type is wrapped, on every route, in a ``ToolOutput`` named
+    :data:`OUTPUT_TOOL_NAME`. The raw type is never returned: pydantic-ai resolves a raw
+    type to its ``'auto'`` mode, which answers in text on a route whose profile supports a
+    JSON schema and where forcing a tool call would stop the model from thinking (an
+    OpenRouter ``anthropic/*`` route with ``reasoning_effort`` set, for one). A
+    ``ToolOutput`` fixes the mode to an output tool.
+
     For providers that enforce a JSON schema (OpenAI, Azure, Anthropic, NVIDIA OpenAI
     models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` routes),
-    returns ``ToolOutput(T, strict=True)`` so the provider enforces the schema.
+    the tool is ``strict=True`` so the provider enforces the schema.
 
     For other providers (Google Gemini, Mistral, non-OpenAI NVIDIA models, and every
-    other OpenRouter route), returns the raw type: pydantic-ai serves it as an output
-    tool too, without the strict flag.
+    other OpenRouter route), the tool is non-strict: ``strict`` is left unset.
 
-    For ``str`` result types (default case), always returns the raw type since
-    structured output wrapping is not needed.
-
-    For ``None`` output types, returns None.
+    ``str`` and ``None`` pass through unchanged: a ``str`` answer is text.
 
     Args:
         config: LLM model configuration.
         output_type: The desired result type (a Pydantic model, primitive or None).
 
     Returns:
-        ``ToolOutput(output_type, strict=True)`` for schema-enforcing providers with
-        structured types, or the raw ``output_type`` otherwise.
+        ``ToolOutput(output_type, name=OUTPUT_TOOL_NAME)`` for a structured type,
+        with ``strict=True`` on a schema-enforcing route; ``output_type`` unchanged
+        for ``str`` and ``None``.
 
     Example:
         >>> from pydantic import BaseModel
@@ -223,12 +228,12 @@ def get_output_type[T](
         ...     age: int
         >>> config = ModelConfig(provider="openai", model="gpt-4o")
         >>> result_type = get_output_type(config, UserInfo)
-        >>> type(result_type).__name__
-        'ToolOutput'
+        >>> type(result_type).__name__, result_type.strict
+        ('ToolOutput', True)
         >>> config_google = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
         >>> result_type_google = get_output_type(config_google, UserInfo)
-        >>> result_type_google is UserInfo
-        True
+        >>> result_type_google.output is UserInfo, result_type_google.strict
+        (True, None)
         >>> result_type_str = get_output_type(config, str)
         >>> result_type_str is str
         True
@@ -242,8 +247,8 @@ def get_output_type[T](
     if output_type is str or output_type is None:
         return output_type
     if _supports_native_output(config):
-        return ToolOutput(output_type, strict=True)
-    return output_type
+        return ToolOutput(output_type, name=OUTPUT_TOOL_NAME, strict=True)
+    return ToolOutput(output_type, name=OUTPUT_TOOL_NAME)
 
 
 def create_model_settings(config: ModelConfig) -> ModelSettings | None:
