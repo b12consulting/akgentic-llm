@@ -329,7 +329,12 @@ def _format_response_part(part: Any) -> str:
     if isinstance(part, TextPart):
         return f"ASSISTANT: {part.content}"
     if isinstance(part, ToolCallPart):
-        args_str = str(part.args) if part.args else ""
+        # As the event stream's ToolCallEvent carries them: a string verbatim, a dict as JSON.
+        args_str = (
+            (part.args if isinstance(part.args, str) else part.args_as_json_str())
+            if part.args
+            else ""
+        )
         if part.tool_name != OUTPUT_TOOL_NAME and len(args_str) > 1000:
             args_str = args_str[:1000] + "... [truncated]"
         return f"TOOL_CALL ({part.tool_name}): {args_str}"

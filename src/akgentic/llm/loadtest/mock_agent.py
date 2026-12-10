@@ -330,7 +330,12 @@ class MockReactAgent:
         )
 
     def _emit_final_response(
-        self, state: ScenarioState, output_type: type[Any] | None, output: Any
+        self,
+        state: ScenarioState,
+        output_type: type[Any] | None,
+        # Any: _build_output's result, an instance of the caller's open output_type (any
+        # type with model_validate) or the str answer.
+        output: Any,
     ) -> None:
         """Push the final answer with zero-token usage, as a real run records it.
 

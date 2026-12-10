@@ -22,7 +22,8 @@ from pydantic_ai.output import OutputContext
 OUTPUT_TOOL_NAME: Final = "final_result"
 """The name of the output tool every structured output is served through.
 
-Persisted histories carry it, so compaction and the mock recognise the answer by it.
+Persisted histories carry it: compaction recognises the answer by it, and the mock emits
+its answer under it.
 """
 
 

@@ -966,9 +966,10 @@ What the mechanism does, whether a caller invokes it or the seam asks for it:
   either: `tool_calls_limit` is `gt=0`. The output tool, `final_result` (`OUTPUT_TOOL_NAME`), is
   not a function tool and stays callable: a structured conclusion answers through it.
 - **The run carries its own `RunUsageLimits(run_request_limit=2)`**, not the budget that was just
-  exhausted. The second request exists only for the text-answer retry: a structured conclusion
-  that answers in text, on a route that cannot force a tool call, is asked once to call the output
-  tool. A `str` conclusion answers in text and never retries.
+  exhausted. The second request pays for one retry, whatever triggered it: a text answer on a
+  route that cannot force a tool call, output-tool arguments that do not validate, a call to a
+  function tool the override removed, or an empty reply to a `str` conclusion. A conclusion that
+  needs a second retry still surfaces the breach.
 - **The agent-tier pre-flight still applies.** An agent whose *lifetime* budget is also spent
   raises `AgentUsageLimitError` from the conclusion. That is the caller's signal to stop trying,
   not a defect to swallow — the lifetime counter is what bounds a retry loop by construction.

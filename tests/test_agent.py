@@ -1894,8 +1894,8 @@ class TestReactAgentConcludeWithoutTools:
     async def test_conclusion_carries_its_own_two_request_limit(self):
         """The conclusion is bounded by request_limit=2, never the config tier (AC #10).
 
-        Two, not one: the second request exists only for the text-answer retry of a
-        structured conclusion. The configured run tier is 7, so this distinguishes
+        Two, not one: the second request pays the conclusion's one retry, of any kind.
+        The configured run tier is 7, so this distinguishes
         "uses its own budget" from "uses whichever budget is set" — including the
         budget that was just exhausted, which is the one it must not inherit.
         """
@@ -4097,7 +4097,9 @@ def _output_mode_stub(key: str):
 class TestReactAgentOutputTypeFollowsTheActiveModel:
     """FR6 — the effective output type is resolved per run from the live config (AC #14, #15)."""
 
-    async def test_a_switch_to_a_non_native_provider_unwraps_the_output_type(self, monkeypatch):
+    async def test_a_switch_to_a_non_native_provider_wraps_the_output_type_non_strict(
+        self, monkeypatch
+    ):
         """The latent bug, forbidden form A: a type bound at construction (AC #15).
 
         Constructed on ``openai``, so the ``Agent``'s constructor ``output_type`` is

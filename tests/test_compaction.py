@@ -382,6 +382,18 @@ def test_format_response_part_branches() -> None:
     assert "[truncated]" not in answer
 
 
+def test_format_response_part_renders_dict_arguments_as_json() -> None:
+    """Dict arguments render as the event stream's JSON, never as a Python repr."""
+    args = {"messages": [{"recipient": "@A", "content": "x"}], "done": True, "note": None}
+    answer = _format_response_part(
+        ToolCallPart(tool_name=OUTPUT_TOOL_NAME, tool_call_id="c3", args=args)
+    )
+    assert answer == (
+        f"TOOL_CALL ({OUTPUT_TOOL_NAME}): "
+        '{"messages":[{"recipient":"@A","content":"x"}],"done":true,"note":null}'
+    )
+
+
 # ---------------------------------------------------------------------------
 # AC 9 — _drop_orphan_tool_results
 # ---------------------------------------------------------------------------
