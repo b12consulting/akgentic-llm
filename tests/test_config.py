@@ -23,6 +23,10 @@ from akgentic.llm.config import (
     validate_unique_roster_keys,
 )
 
+# The homogeneity rejection names the primary's schema enforcement.
+_STRICT_CHAIN = r"schema enforcement \(a strict output tool\)"
+_NON_STRICT_CHAIN = r"schema enforcement \(a non-strict output tool\)"
+
 
 class TestModelConfig:
     """Test ModelConfig model."""
@@ -140,7 +144,7 @@ class TestModelConfigFallbackModels:
     """Test ModelConfig.fallback_models field and its construction-time guards.
 
     AC 1, 2: field shape and round-trip. AC 3: nesting guard.
-    AC 4, 5, 6: homogeneous native-output-support guard. AC 8: empty-list short-circuit.
+    AC 4, 5, 6: homogeneous schema-enforcement guard. AC 8: empty-list short-circuit.
     """
 
     # --- AC 1: the field exists and defaults to empty ---
@@ -227,8 +231,8 @@ class TestModelConfigFallbackModels:
     # --- AC 4: heterogeneous chains are rejected, error names the primary's value ---
 
     def test_supporting_primary_with_non_supporting_fallback_rejected(self):
-        """Native-output primary + prompt-based fallback raises, naming True — AC 4."""
-        with pytest.raises(ValidationError, match="supports_native_output=True"):
+        """A strict-output-tool primary + non-strict fallback raises, naming strict — AC 4."""
+        with pytest.raises(ValidationError, match=_STRICT_CHAIN):
             ModelConfig(
                 provider="openai",
                 model="gpt-4o",
@@ -236,8 +240,8 @@ class TestModelConfigFallbackModels:
             )
 
     def test_non_supporting_primary_with_supporting_fallback_rejected(self):
-        """Prompt-based primary + native-output fallback raises, naming False — AC 4."""
-        with pytest.raises(ValidationError, match="supports_native_output=False"):
+        """A non-strict-output-tool primary + strict fallback raises, naming non-strict — AC 4."""
+        with pytest.raises(ValidationError, match=_NON_STRICT_CHAIN):
             ModelConfig(
                 provider="google-gla",
                 model="gemini-2.0-flash",
@@ -255,7 +259,7 @@ class TestModelConfigFallbackModels:
 
     def test_mismatch_in_second_position_rejected(self):
         """A mismatch anywhere in the chain is caught, not just the first entry — AC 4."""
-        with pytest.raises(ValidationError, match="supports_native_output=True"):
+        with pytest.raises(ValidationError, match=_STRICT_CHAIN):
             ModelConfig(
                 provider="openai",
                 model="gpt-4o",
@@ -268,7 +272,7 @@ class TestModelConfigFallbackModels:
     # --- AC 5: homogeneous chains across different providers construct ---
 
     def test_homogeneous_supporting_chain_across_providers_accepted(self):
-        """openai -> anthropic -> azure all support native output — AC 5."""
+        """openai -> anthropic -> azure all enforce a JSON schema (strict output tool) — AC 5."""
         config = ModelConfig(
             provider="openai",
             model="gpt-4o",
@@ -280,7 +284,7 @@ class TestModelConfigFallbackModels:
         assert [m.provider for m in config.fallback_models] == ["anthropic", "azure"]
 
     def test_homogeneous_non_supporting_chain_across_providers_accepted(self):
-        """google-gla -> mistral: neither supports native output — AC 5."""
+        """google-gla -> mistral: both get a non-strict output tool — AC 5."""
         config = ModelConfig(
             provider="google-gla",
             model="gemini-2.0-flash",
@@ -292,7 +296,7 @@ class TestModelConfigFallbackModels:
 
     def test_same_provider_differing_support_rejected(self):
         """nvidia openai/* (supports) + nvidia meta/* (does not) raises — AC 6."""
-        with pytest.raises(ValidationError, match="supports_native_output=True"):
+        with pytest.raises(ValidationError, match=_STRICT_CHAIN):
             ModelConfig(
                 provider="nvidia",
                 model="openai/gpt-oss-120b",
@@ -312,7 +316,7 @@ class TestModelConfigFallbackModels:
 
     def test_openrouter_prompt_route_cannot_back_native_primary(self):
         """openai (supports) + openrouter deepseek/* (does not) raises."""
-        with pytest.raises(ValidationError, match="supports_native_output=True"):
+        with pytest.raises(ValidationError, match=_STRICT_CHAIN):
             ModelConfig(
                 provider="openai",
                 model="gpt-4o",
@@ -616,7 +620,7 @@ class TestAgentRuntimeConfig:
         """Test default values."""
         config = RuntimeConfig()
         assert config.retries == 3
-        assert config.end_strategy == "exhaustive"
+        assert config.end_strategy == "graceful"
         assert config.parallel_tool_calls is True
         assert config.http_client_config.timeout == 120.0
         assert config.http_client_config.max_retries == 5
@@ -689,7 +693,7 @@ class TestReactAgentConfig:
         """Test default values."""
         config = ReactAgentConfig()
         assert config.model_cfg.provider == "openai"
-        assert config.model_cfg.model == "gpt-5.2"
+        assert config.model_cfg.model == "gpt-6-luna"
         assert config.run_usage_limits is not None
         assert config.run_usage_limits.run_request_limit == 50
         assert config.agent_usage_limits is not None
@@ -935,8 +939,8 @@ class TestCompactionBudgetIsPrimaryOnly:
 
     A fallback firing mid-run does not change the compaction budget for the rest of
     that run. Regression pin on existing behaviour — story 14-1 changes no production
-    code for this. Both fallback entries below share the primary's native-output
-    support so these cases exercise the budget rule, not the homogeneity guard.
+    code for this. Both fallback entries below share the primary's schema enforcement
+    so these cases exercise the budget rule, not the homogeneity guard.
     """
 
     def test_primary_threshold_still_rejected_despite_tiny_fallback_window(self):
@@ -1141,10 +1145,10 @@ class TestReactAgentConfigModelRoster:
         with pytest.raises(ValidationError, match="duplicate"):
             ReactAgentConfig(model_cfg=a, model_roster=[b, b])
 
-    # --- AC 10: roster entries need not agree on native-output support ---
+    # --- AC 10: roster entries need not agree on schema enforcement ---
 
     def test_heterogeneous_roster_accepted(self):
-        """Unlike a fallback chain, roster entries may disagree on native output — AC 10."""
+        """Unlike a fallback chain, roster entries may disagree on schema enforcement — AC 10."""
         config = ReactAgentConfig(
             model_cfg=[
                 ModelConfig(provider="openai", model="gpt-4o"),
@@ -1196,7 +1200,7 @@ class TestReactAgentConfigModelRoster:
 
     def test_roster_entry_with_a_heterogeneous_chain_still_rejected(self):
         """ModelConfig's homogeneity rule still bites per entry — AC 11."""
-        with pytest.raises(ValidationError, match="supports_native_output=True"):
+        with pytest.raises(ValidationError, match=_STRICT_CHAIN):
             ReactAgentConfig.model_validate(
                 {
                     "model_cfg": [

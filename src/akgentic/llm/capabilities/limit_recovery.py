@@ -14,7 +14,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import RunContext
 
-# What the MODEL reads as the prompt of the tool-free conclusion. It names no requester:
+# What the MODEL reads as the prompt of the conclusion. It names no requester:
 # this package has no notion of one, and inventing a placeholder would be worse than
 # omitting it — a consumer that routes by recipient would take the placeholder for an
 # address. A deployment that wants the requester named returns its own
@@ -36,7 +36,7 @@ class ConclusionDecision(BaseModel):
     """
 
     reason: str = DEFAULT_CONCLUSION_REASON
-    """The prompt the tool-free conclusion is started with, on top of the breached run's history."""
+    """The prompt the conclusion is started with, on top of the breached run's history."""
 
 
 @dataclass
@@ -104,7 +104,7 @@ class LimitRecoveryCapability(AbstractCapability[Any]):
         *,
         error: UsageLimitExceeded,
     ) -> ConclusionDecision | None:
-        """Decide how to degrade this turn. Default: one tool-free conclusion.
+        """Decide how to degrade this turn. Default: one conclusion without function tools.
 
         **This is the seam.** Override it in a subclass and mount that subclass through the
         agent's ``limit_recovery=`` keyword to carry a deployment's own policy — a different

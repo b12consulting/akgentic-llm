@@ -48,7 +48,7 @@ from .event import (
     LlmSystemPromptEvent,
     LlmUsageEvent,
 )
-from .output import MergeableOutputCapability
+from .output import WordedRetryCapability
 from .pricing import aggregate_usage
 from .providers import create_http_client, create_model, get_output_type
 
@@ -141,12 +141,12 @@ class ReactAgent:
                 They are NOT forwarded unchanged: five internal capabilities —
                 LifetimeBudgetCapability, then CompactionCapability, then
                 EventSourcingCapability, then LimitRecoveryCapability, then
-                MergeableOutputCapability — are mounted ahead of them, because those
+                WordedRetryCapability — are mounted ahead of them, because those
                 five own the agent-lifetime budget, auto-compaction, persistence,
                 system-prompt recording, the run-tier recovery decision (whether a
                 breached turn concludes instead of raising — see `limit_recovery`
-                below) and the merge of a split MergeableOutput for every run this
-                agent drives.
+                below) and the worded retry of an unreadable WordedRetryOutput for
+                every run this agent drives.
                 The budget is outermost so a run it refuses reaches none of the others —
                 including the summarizer LLM call.
                 That is the MOUNT order, and it is a default rather than a guarantee:
@@ -186,7 +186,7 @@ class ReactAgent:
             limit_recovery: The run-tier recovery policy, as a
                 ``LimitRecoveryCapability`` (or a subclass overriding its
                 ``handle_limit_exceeded`` seam). Defaults to the base class, whose
-                policy is one tool-free conclusion per run-tier breach; a subclass
+                policy is one conclusion without function tools per run-tier breach; a subclass
                 returning ``None`` from the seam restores the pre-recovery contract,
                 where a breach simply raises. This keyword is the ONLY way to mount
                 a subclass: passing one through ``capabilities=`` would mount a
@@ -279,9 +279,9 @@ class ReactAgent:
             self._compactor,
             EventSourcingCapability(context=self._context),
             self._limit_recovery,
-            # Ahead of the caller's: its before_output_validate merges a split output
-            # before any caller capability reads it.
-            MergeableOutputCapability(),
+            # Words the retry of an unreadable WordedRetryOutput; a no-op for any other
+            # output type.
+            WordedRetryCapability(),
             *(capabilities or []),
         ]
 
@@ -436,8 +436,8 @@ class ReactAgent:
         ``EventSourcingCapability``'s ``after_node_run`` sweep, not this method.
 
         On a run-tier breach the mounted ``LimitRecoveryCapability`` is consulted:
-        with the default policy the turn degrades into one tool-free conclusion and
-        that conclusion's output is what this returns, instead of raising. A seam
+        with the default policy the turn degrades into one conclusion without function
+        tools, and that conclusion's output is what this returns, instead of raising. A seam
         returning ``None`` restores the raising contract exactly.
 
         **A rescued turn costs TWO units of the agent-lifetime run budget**, not one:
@@ -450,10 +450,13 @@ class ReactAgent:
             deps: Optional dependency object (must match deps_type)
             output_type: Optional per-call output type override. Wrapped with
                 get_output_type() against the model **active for this run**, so a
-                switched-to provider gets its own strategy (NativeOutput for
-                OpenAI/Azure/Anthropic, the raw type for others). When None, the
-                result_type set at construction is wrapped the same way — through the
-                active model, not through the wrapper the constructor computed.
+                switched-to provider gets its own strategy: a strict ToolOutput on the
+                routes ``_supports_native_output`` admits (OpenAI, Azure on the
+                Responses and the Chat Completions API, Anthropic, NVIDIA ``openai/*``
+                and the OpenRouter allowlist), a non-strict ToolOutput on every other
+                route. When None, the result_type set at construction is wrapped the
+                same way — through the active model, not through the wrapper the
+                constructor computed.
 
         Returns:
             Agent result output (type matches output_type if given, else result_type)
@@ -479,7 +482,7 @@ class ReactAgent:
     async def conclude_without_tools(
         self, reason: str, *, deps: Any = None, output_type: type[Any] | None = None
     ) -> Any:
-        """Turn an interrupted turn into an answer: one follow-up run, no tools.
+        """Turn an interrupted turn into an answer: one follow-up run, no function tools.
 
         **Mechanism only** — nothing here decides *whether* to conclude; that policy
         lives in ``LimitRecoveryCapability``'s seam, and ``run()`` drives this method
@@ -490,16 +493,21 @@ class ReactAgent:
         ``_run_with_limits``' recovery off, so a breach *during* a conclusion raises
         rather than starting a second one.
 
-        The tools are removed with ``override(tools=[], toolsets=[])``, the only
-        construct that *replaces* what is registered: a per-run ``toolsets=[]`` is
+        The function tools are removed with ``override(tools=[], toolsets=[])``, the
+        only construct that *replaces* what is registered: a per-run ``toolsets=[]`` is
         documented as **additional** toolsets and would leave every tool in place, so
         the conclusion would happily call one. "Zero tool calls" is also not
-        expressible as a limit — ``tool_calls_limit`` is ``gt=0``.
+        expressible as a limit — ``tool_calls_limit`` is ``gt=0``. The output tool,
+        ``OUTPUT_TOOL_NAME``, is not a function tool and stays callable: a structured
+        conclusion answers through it.
 
-        The run carries its own ``RunUsageLimits(run_request_limit=1)`` rather than
-        the budget that was just exhausted; with no tools available, one request is
-        what the turn needs. It still goes through the normal agent-tier pre-flight,
-        so an agent that has *also* spent its lifetime budget raises
+        The run carries its own ``RunUsageLimits(run_request_limit=2)`` rather than
+        the budget that was just exhausted. The second request pays one retry of any
+        kind: a text answer on a route that cannot force a tool call, unreadable
+        output-tool arguments, a call to a function tool the override removed, or an
+        empty reply to a ``str`` conclusion. A conclusion that needs a second retry
+        surfaces the breach. It still goes through the normal agent-tier pre-flight, so
+        an agent that has *also* spent its lifetime budget raises
         ``AgentUsageLimitError`` from here. That is the caller's signal to stop
         trying, not a defect to swallow — the lifetime counter is what bounds the
         retry loop by construction.
@@ -522,12 +530,12 @@ class ReactAgent:
         Raises:
             AgentUsageLimitError: If the agent-lifetime budget rejects this call
                 pre-flight. Terminal — do not retry.
-            RunUsageLimitError: If even the single-request conclusion breaches a
-                run-tier limit.
+            RunUsageLimitError: If even the conclusion breaches a run-tier limit — an
+                answer still missing after its one retry.
         """
         with self._pydantic_agent.override(tools=[], toolsets=[]):
             return await self._run_with_limits(
-                reason, deps, output_type, RunUsageLimits(run_request_limit=1)
+                reason, deps, output_type, RunUsageLimits(run_request_limit=2)
             )
 
     def conclude_without_tools_sync(
@@ -571,7 +579,7 @@ class ReactAgent:
         """Shared run core: fold the prompt, convert the run tier, one ``run()`` call.
 
         Everything ``run()`` does, with the run-tier budget as a parameter so the
-        tool-free conclusion can substitute its own without ``run()`` growing a
+        conclusion can substitute its own without ``run()`` growing a
         public knob for it. Reusing this core is what gives the conclusion the same
         pre-flight, the same auto-compaction, the same persistence, the same
         system-prompt recording and the same usage fold — so a conclusion emits an
@@ -587,8 +595,8 @@ class ReactAgent:
             deps: Optional dependency object.
             output_type: Optional per-call output type override.
             limits: The run-tier budget to bound this turn with, or None.
-            allow_recovery: Whether a run-tier breach may degrade into a tool-free
-                conclusion when the mounted seam asks for one. ``run()`` passes
+            allow_recovery: Whether a run-tier breach may degrade into a conclusion
+                when the mounted seam asks for one. ``run()`` passes
                 ``True``; ``conclude_without_tools`` leaves it ``False``, which is
                 the whole of the recursion guard — a conclusion is driven through
                 this same core and must never start another one.
@@ -691,11 +699,11 @@ class ReactAgent:
                 decision.reason, deps=deps, output_type=output_type
             )
         except Exception:
-            logger.exception("Tool-free conclusion failed; surfacing the original breach")
+            logger.exception("Conclusion failed; surfacing the original breach")
             raise RunUsageLimitError(str(breach)) from breach
 
         if output is None or (isinstance(output, str) and not output.strip()):
-            logger.warning("Tool-free conclusion produced no usable output; surfacing the breach")
+            logger.warning("Conclusion produced no usable output; surfacing the breach")
             raise RunUsageLimitError(str(breach)) from breach
         return output
 

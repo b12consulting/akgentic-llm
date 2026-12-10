@@ -45,6 +45,7 @@ from akgentic.llm.compaction import (
 from akgentic.llm.config import CompactionConfig, ModelConfig
 from akgentic.llm.context import ContextManager
 from akgentic.llm.event import LlmContextCompactedEvent, LlmMessageEvent
+from akgentic.llm.output import OUTPUT_TOOL_NAME
 
 # ---------------------------------------------------------------------------
 # Message builders
@@ -372,6 +373,25 @@ def test_format_response_part_branches() -> None:
         ToolCallPart(tool_name="f", tool_call_id="c1", args="z" * 2000)
     )
     assert long_call.startswith("TOOL_CALL (f):") and "[truncated]" in long_call
+    # The output tool's call is the answer itself: rendered whole, however long.
+    answer_args = '{"notes": "' + "w" * 2000 + '"}'
+    answer = _format_response_part(
+        ToolCallPart(tool_name=OUTPUT_TOOL_NAME, tool_call_id="c2", args=answer_args)
+    )
+    assert answer == f"TOOL_CALL ({OUTPUT_TOOL_NAME}): {answer_args}"
+    assert "[truncated]" not in answer
+
+
+def test_format_response_part_renders_dict_arguments_as_json() -> None:
+    """Dict arguments render as the event stream's JSON, never as a Python repr."""
+    args = {"messages": [{"recipient": "@A", "content": "x"}], "done": True, "note": None}
+    answer = _format_response_part(
+        ToolCallPart(tool_name=OUTPUT_TOOL_NAME, tool_call_id="c3", args=args)
+    )
+    assert answer == (
+        f"TOOL_CALL ({OUTPUT_TOOL_NAME}): "
+        '{"messages":[{"recipient":"@A","content":"x"}],"done":true,"note":null}'
+    )
 
 
 # ---------------------------------------------------------------------------

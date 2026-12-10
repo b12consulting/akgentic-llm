@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Self, cast
 
 import httpx2
 from pydantic import BaseModel, ValidationError
-from pydantic_ai import NativeOutput
+from pydantic_ai import ToolOutput
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.retries import AsyncHTTPX2TenacityTransport, RetryConfig, wait_retry_after
@@ -46,6 +46,7 @@ from pydantic_ai.settings import ModelSettings
 from tenacity import retry_if_exception, stop_after_attempt, wait_random_exponential
 
 from .config import ModelConfig, _supports_native_output
+from .output import OUTPUT_TOOL_NAME
 
 if TYPE_CHECKING:
     from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
@@ -186,30 +187,39 @@ class _ReturnFinalStatus(_WrappingTransport):
 
 def get_output_type[T](
     config: ModelConfig, output_type: type[T] | None
-) -> NativeOutput[T] | type[T] | None:
+) -> ToolOutput[T] | type[T] | None:
     """Get the appropriate output type wrapper for structured output based on provider.
 
-    For providers with native structured output support (OpenAI, Azure, Anthropic,
-    NVIDIA OpenAI models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and
-    ``x-ai/grok`` routes), returns ``NativeOutput[T]`` to leverage the provider's native function
-    calling or tool use APIs for schema enforcement.
+    A structured output is always an output tool call, never response text (ADR-027):
+    text written beside a function tool call is not an answer, so a model that answers
+    in text there would see its reply dropped and believe it sent. As a tool call, the
+    answer is ordered against the function tools, and ``end_strategy="graceful"`` runs
+    the tools it follows before it ends the run.
+
+    Every structured type is wrapped, on every route, in a ``ToolOutput`` named
+    :data:`OUTPUT_TOOL_NAME`. The raw type is never returned: pydantic-ai resolves a raw
+    type to its ``'auto'`` mode, which answers in text on a route whose profile supports a
+    JSON schema and where forcing a tool call would stop the model from thinking (an
+    OpenRouter ``anthropic/*`` route with ``reasoning_effort`` set, for one). A
+    ``ToolOutput`` fixes the mode to an output tool.
+
+    For providers that enforce a JSON schema (OpenAI, Azure, Anthropic, NVIDIA OpenAI
+    models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` routes),
+    the tool is ``strict=True`` so the provider enforces the schema.
 
     For other providers (Google Gemini, Mistral, non-OpenAI NVIDIA models, and every
-    other OpenRouter route), returns the raw type to use pydantic-ai's prompt-based
-    extraction fallback.
+    other OpenRouter route), the tool is non-strict: ``strict`` is left unset.
 
-    For ``str`` result types (default case), always returns the raw type since
-    structured output wrapping is not needed.
-
-    For ``None`` output types, returns None.
+    ``str`` and ``None`` pass through unchanged: a ``str`` answer is text.
 
     Args:
         config: LLM model configuration.
         output_type: The desired result type (a Pydantic model, primitive or None).
 
     Returns:
-        ``NativeOutput[output_type]`` for native-capable providers with structured types,
-        or raw ``output_type`` for str types or prompt-based extraction.
+        ``ToolOutput(output_type, name=OUTPUT_TOOL_NAME)`` for a structured type,
+        with ``strict=True`` on a schema-enforcing route; ``output_type`` unchanged
+        for ``str`` and ``None``.
 
     Example:
         >>> from pydantic import BaseModel
@@ -218,12 +228,12 @@ def get_output_type[T](
         ...     age: int
         >>> config = ModelConfig(provider="openai", model="gpt-4o")
         >>> result_type = get_output_type(config, UserInfo)
-        >>> type(result_type).__name__
-        'NativeOutput'
+        >>> type(result_type).__name__, result_type.strict
+        ('ToolOutput', True)
         >>> config_google = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
         >>> result_type_google = get_output_type(config_google, UserInfo)
-        >>> result_type_google is UserInfo
-        True
+        >>> result_type_google.output is UserInfo, result_type_google.strict
+        (True, None)
         >>> result_type_str = get_output_type(config, str)
         >>> result_type_str is str
         True
@@ -237,17 +247,16 @@ def get_output_type[T](
     if output_type is str or output_type is None:
         return output_type
     if _supports_native_output(config):
-        return NativeOutput(output_type, strict=True)
-    return output_type
+        return ToolOutput(output_type, name=OUTPUT_TOOL_NAME, strict=True)
+    return ToolOutput(output_type, name=OUTPUT_TOOL_NAME)
 
 
 def create_model_settings(config: ModelConfig) -> ModelSettings | None:
     """Create provider-aware ModelSettings from configuration.
 
     Builds model settings including temperature, max_tokens, and seed from
-    the provided configuration. For providers without native structured output
-    support, automatically disables parallel_tool_calls to prevent issues with
-    prompt-based extraction.
+    the provided configuration. For providers that enforce no JSON schema (a
+    non-strict output tool), automatically disables parallel_tool_calls.
 
     Args:
         config: LLM model configuration.
@@ -270,14 +279,14 @@ def create_model_settings(config: ModelConfig) -> ModelSettings | None:
 
     Note:
         The parallel_tool_calls parameter is automatically set to False for
-        providers that don't support native structured output (google-gla,
-        mistral, non-OpenAI NVIDIA models, and OpenRouter routes outside the
-        ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` families). This ensures correct
-        behavior when using structured output via prompt-based extraction.
+        providers that enforce no JSON schema (google-gla, mistral, non-OpenAI
+        NVIDIA models, and OpenRouter routes outside the ``openai/gpt-``,
+        ``google/gemini`` and ``x-ai/grok`` families), whose structured output is a
+        non-strict output tool.
     """
     kwargs: dict[str, Any] = dict(cast(dict[str, Any], _build_core_settings(config) or {}))
 
-    # Disable parallel tool calls for providers without native output support
+    # Disable parallel tool calls for providers that enforce no JSON schema
     if not _supports_native_output(config):
         kwargs["parallel_tool_calls"] = False
 

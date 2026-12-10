@@ -12,7 +12,7 @@ import logging
 import re
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from pydantic_ai import AgentCapability
 from pydantic_ai.messages import (
@@ -37,8 +37,12 @@ from akgentic.llm.loadtest.scenario import (
     _resolve_scenario_ref,
     load_scenario,
 )
+from akgentic.llm.output import OUTPUT_TOOL_NAME
 
 logger = logging.getLogger(__name__)
+
+_OUTPUT_TOOL_RETURN = "Final result processed."
+"""What pydantic-ai returns to a successful output-tool call, read off a real run."""
 
 
 class MockProviderReachedError(RuntimeError):
@@ -69,9 +73,10 @@ class MockReactAgent:
                 ``pydantic_ai.Agent``, so there is nothing to forward this to.
                 None of ``ReactAgent``'s five mounts has a client to be here —
                 ``LimitRecoveryCapability`` for the reason given under
-                ``limit_recovery`` below; ``MergeableOutputCapability`` because it
-                merges a reply split across JSON texts, and this class builds its
-                output object from the scenario, never from text; and for the other three:
+                ``limit_recovery`` below; ``WordedRetryCapability`` because it words
+                the retry of an output that could not be read, and this class builds
+                its output object from the scenario, so it never has one to retry;
+                and for the other three:
                 what ``EventSourcingCapability`` does for a real run — hand every
                 message to ``ContextManager.add_message()`` — this class already
                 does directly from ``_emit_request`` / ``_emit_tool_call`` /
@@ -145,9 +150,10 @@ class MockReactAgent:
             for stub in state.tools:
                 self._emit_tool_call(stub)
                 self._emit_tool_return(stub)
-        self._emit_final_response(state)
+        output = self._build_output(state, output_type)
+        self._emit_final_response(state, output_type, output)
         await self._sleep(self._latency_ms(state))
-        return self._build_output(state, output_type)
+        return output
 
     def run_sync(
         self, user_prompt: Any, deps: Any = None, output_type: type[Any] | None = None
@@ -167,13 +173,14 @@ class MockReactAgent:
     async def conclude_without_tools(
         self, reason: str, *, deps: Any = None, output_type: type[Any] | None = None
     ) -> Any:
-        """Replay a state's stream **without any tool events** (mirrors ``ReactAgent``).
+        """Replay a state's stream **without any function-tool events** (mirrors ``ReactAgent``).
 
-        "No tools" is what the real class achieves by overriding the toolset away;
-        for the mock it is the same fact expressed in its own terms — the
+        "No function tools" is what the real class achieves by overriding the toolset
+        away; for the mock it is the same fact expressed in its own terms — the
         ``state.tools`` loop that :meth:`run` walks is simply skipped, so no
-        ``ToolCallEvent`` / ``ToolReturnEvent`` is emitted. Everything else is a
-        normal turn: the state is selected on ``reason`` and **consumed**, exactly
+        function-tool ``ToolCallEvent`` / ``ToolReturnEvent`` is emitted. A structured
+        conclusion still answers through the output tool, as a real one does. Everything
+        else is a normal turn: the state is selected on ``reason`` and **consumed**, exactly
         as a ``run()`` would consume it. That is the honest mirror — a conclusion is
         a real turn, not a peek.
 
@@ -322,34 +329,71 @@ class MockReactAgent:
             )
         )
 
-    def _emit_final_response(self, state: ScenarioState) -> None:
-        """Push the final ``ModelResponse(TextPart=<json>)`` with zero-token usage."""
+    def _emit_final_response(
+        self,
+        state: ScenarioState,
+        output_type: type[Any] | None,
+        # Any: _build_output's result, an instance of the caller's open output_type (any
+        # type with model_validate) or the str answer.
+        output: Any,
+    ) -> None:
+        """Push the final answer with zero-token usage, as a real run records it.
+
+        A structured output is one call to the output tool, then its return; a ``str``
+        answer is a ``TextPart``.
+        """
+        if not self._is_structured(output_type):
+            parts: list[TextPart | ToolCallPart] = [TextPart(content=self._response_text(state))]
+            self._context.add_message(self._final_response(parts))
+            return
+        call_id = f"mock-{OUTPUT_TOOL_NAME}-{self._run_id}"
+        args = output.model_dump_json(by_alias=True)
+        call = ToolCallPart(tool_name=OUTPUT_TOOL_NAME, args=args, tool_call_id=call_id)
+        self._context.add_message(self._final_response([call]))
         self._context.add_message(
-            ModelResponse(
-                parts=[TextPart(content=self._response_text(state))],
-                usage=RequestUsage(),
-                model_name="mock",
-                provider_name="mock",
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name=OUTPUT_TOOL_NAME,
+                        content=_OUTPUT_TOOL_RETURN,
+                        tool_call_id=call_id,
+                    )
+                ],
                 run_id=self._run_id,
             )
         )
 
+    def _final_response(self, parts: list[TextPart | ToolCallPart]) -> ModelResponse:
+        """The final ``ModelResponse`` carrying ``parts``, with zero-token usage."""
+        return ModelResponse(
+            parts=parts,
+            usage=RequestUsage(),
+            model_name="mock",
+            provider_name="mock",
+            run_id=self._run_id,
+        )
+
     # --- output --------------------------------------------------------------
 
-    def _build_output(self, state: ScenarioState, output_type: type[Any] | None) -> Any:
-        """Validate a structured ``output_type`` or return the response text."""
-        if (
+    @staticmethod
+    def _is_structured(output_type: type[Any] | None) -> TypeGuard[type[Any]]:
+        """Whether ``output_type`` is answered as a structured output, not as text."""
+        return (
             output_type is not None
             and output_type is not str
             and hasattr(output_type, "model_validate")
-        ):
+        )
+
+    def _build_output(self, state: ScenarioState, output_type: type[Any] | None) -> Any:
+        """Validate a structured ``output_type`` or return the response text."""
+        if self._is_structured(output_type):
             messages = [m.model_dump() for m in state.respond.messages]
             return output_type.model_validate({"messages": messages})
         return state.respond.text or ""
 
     @staticmethod
     def _response_text(state: ScenarioState) -> str:
-        """Build the JSON ``TextPart`` content mirroring a real structured output."""
+        """The ``TextPart`` of a ``str`` answer: the state's text, else its messages as JSON."""
         if state.respond.text is not None:
             return state.respond.text
         from pydantic import TypeAdapter  # noqa: PLC0415

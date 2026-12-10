@@ -27,7 +27,7 @@ call any LLM without coupling to a specific vendor or framework primitive.
   - [Run-loop capabilities](#run-loop-capabilities)
   - [Hook timeline](#hook-timeline)
   - [Run-tier recovery](#run-tier-recovery)
-  - [A reply split in two, or one that cannot be read](#a-reply-split-in-two-or-one-that-cannot-be-read)
+  - [A reply that cannot be read](#a-reply-that-cannot-be-read)
 - [Multimodal Prompts](#multimodal-prompts)
 - [Context Management](#context-management)
   - [ContextManager](#contextmanager)
@@ -53,14 +53,16 @@ call any LLM without coupling to a specific vendor or framework primitive.
   the fallback (see [Run-loop capabilities](#run-loop-capabilities)) — and, when a run-tier
   breach is *not* recovered, translates pydantic-ai's `UsageLimitExceeded` into a framework-local
   `RunUsageLimitError` — one of the two tiers under the exported base `UsageLimitError`. By
-  default the breach **is** recovered: the turn degrades into one tool-free conclusion and
-  `run()` returns its answer (see [Usage limits](#usage-limits) and
+  default the breach **is** recovered: the turn degrades into one conclusion without function
+  tools and `run()` returns its answer (see [Usage limits](#usage-limits) and
   [Run-tier recovery](#run-tier-recovery))
 - **Provider abstraction** — `create_model()` dispatches to one of seven provider factories
   (OpenAI, Azure, Anthropic, Google, Mistral, NVIDIA, OpenRouter), wrapping the result in pydantic-ai's
-  `FallbackModel` when `ModelConfig.fallback_models` is non-empty; `get_output_type()` wraps
-  output types with `NativeOutput` for providers that support structured output, falls back to
-  prompt-based extraction for those that don't
+  `FallbackModel` when `ModelConfig.fallback_models` is non-empty; `get_output_type()` serves
+  every structured output as one call to the output tool `final_result` (`OUTPUT_TOOL_NAME`) —
+  `ToolOutput(T, strict=True)` for providers that enforce a JSON schema, a non-strict
+  `ToolOutput(T)` for those that don't, on every route. An answer is never read from response
+  text (ADR-027)
 - **HTTP retry** — `create_http_client()` configures `AsyncHTTPX2TenacityTransport` with exponential
   backoff, jitter, and `Retry-After` header support; retries 429, 5xx and transient network
   errors only. Any other non-2xx status is returned untouched to the provider SDK, which reads
@@ -99,10 +101,10 @@ ReactAgent
   │     │     ├── EventSourcingCapability, after each graph node:
   │     │     │     context.add_message()   # persists + notifies observers
   │     │     ├── LimitRecoveryCapability   # on a run-tier breach, decides: conclude, or raise
-  │     │     └── MergeableOutputCapability # merges a split MergeableOutput; words its retry
+  │     │     └── WordedRetryCapability     # words the retry of an unreadable WordedRetryOutput
   │     │
   │     ├── on a run-tier breach the seam asked to conclude:
-  │     │     conclude_without_tools(decision.reason)   # sibling run, no tools
+  │     │     conclude_without_tools(decision.reason)   # sibling run, no function tools
   │     │     return that run's output                  # NOT a RunUsageLimitError
   │     │
   │     └── return result.output
@@ -112,8 +114,9 @@ ReactAgent
   └── system_prompt(func)                   # register dynamic system prompt
 ```
 
-**Runtime dependencies:** `pydantic-ai-slim[anthropic,google,mistral,openai,retries]>=2.32,<3`,
-`genai-prices>=0.1.0`, `pydantic>=2.0.0`, `httpx2>=2.7`, `tenacity>=8.0.0`, `pyyaml>=6.0`. An
+**Runtime dependencies:** `pydantic-ai-slim[anthropic,google,mistral,openai,retries]~=2.58.0`,
+`anthropic>=1.9,<2`, `genai-prices>=0.1.13`, `pydantic>=2.0.0`, `httpx2>=2.7`,
+`tenacity>=8.0.0`, `pyyaml>=6.0`. An
 optional `loadtest` extra pulls in the token-free mock agent's own `pyyaml` requirement.
 
 **Module boundary:** `akgentic-llm` MUST NOT import from `akgentic-core`, `akgentic-tool`, or
@@ -217,7 +220,7 @@ print(result.title, result.points)
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `provider` | `Literal[...]` | `"openai"` | LLM provider |
-| `model` | `str` | `"gpt-5.2"` | Model identifier (provider-specific) |
+| `model` | `str` | `"gpt-6-luna"` | Model identifier (provider-specific) |
 | `temperature` | `float \| None` | `None` | 0.0–2.0; `None` = provider default |
 | `seed` | `int \| None` | `None` | Reproducible outputs (not all providers) |
 | `max_tokens` | `int \| None` | `None` | Max response tokens; `None` = provider max |
@@ -266,8 +269,8 @@ RunUsageLimits(run_request_limit=10, total_tokens_limit=5_000)  # tight budget
 RunUsageLimits(run_request_limit=None)                          # no safety brake
 ```
 
-> **A tool retry can cost you a request.** Under `end_strategy="exhaustive"` — the default —
-> pydantic-ai v2 lets a failing tool call suppress an already-successful output and continue
+> **A tool retry can cost you a request.** Under `end_strategy="graceful"` — the default — and
+> `"exhaustive"`, pydantic-ai v2 lets a failing tool call suppress an already-successful output and continue
 > the run for another model turn (see [RuntimeConfig](#runtimeconfig)). That forced turn is
 > charged to this tier: it consumes one `run_request_limit` unit and its tokens count toward
 > `total_tokens_limit`. A run that completed on pydantic-ai v1 can therefore raise
@@ -299,7 +302,7 @@ Five consequences worth knowing before you set it:
   agent stuck in a failing loop therefore still runs out of lifetime budget, which is the
   point: both limits mean "this agent is burning too many turns".
 - **A rescued turn costs TWO units, not one.** When a run-tier breach is recovered
-  (see [Run-tier recovery](#run-tier-recovery)), the tool-free conclusion is a *sibling run*
+  (see [Run-tier recovery](#run-tier-recovery)), the conclusion is a *sibling run*
   through the same capability stack and pays the same agent-tier pre-flight as any other. So one
   `run()` call that breaches consumes two units of this budget, and a workload that breaches
   often buys half as many turns as one that never does. Size `agent_request_limit` accordingly.
@@ -370,7 +373,7 @@ writing an `except RunUsageLimitError`.
   migrate and nothing is deprecated here.
 - **`RunUsageLimitError`** — one `run()` call exhausted its `RunUsageLimits` budget.
   **Recovered by default rather than raised**: the mounted `LimitRecoveryCapability` decides the
-  turn concludes, `run()` drives one tool-free conclusion and returns *that* answer. This class
+  turn concludes, `run()` drives one conclusion without function tools and returns *that* answer. This class
   reaches the caller only when the recovery seam **declines**, or when the conclusion it asked
   for failed or produced nothing usable. See [Run-tier recovery](#run-tier-recovery) for the
   seam, and the paragraphs below for what it means for existing code.
@@ -391,7 +394,7 @@ from akgentic.llm import AgentUsageLimitError, RunUsageLimitError, UsageLimitErr
 
 try:
     # A run-tier breach usually does NOT arrive here as an exception: the default policy
-    # concludes the turn, and `answer` is that tool-free conclusion's output.
+    # concludes the turn, and `answer` is that conclusion's output.
     answer = await agent.run("...")
 except RunUsageLimitError:
     ...  # recovery declined, or its conclusion failed — the turn produced nothing usable
@@ -503,15 +506,20 @@ Three things the shim deliberately does **not** do:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `retries` | `int` | `3` | Retry attempts for tool failures and output validation errors |
-| `end_strategy` | `Literal["early","exhaustive"]` | `"exhaustive"` | Tool execution termination |
+| `end_strategy` | `Literal["early","graceful","exhaustive"]` | `"graceful"` | Tool execution termination |
 | `parallel_tool_calls` | `bool` | `True` | Accepted and validated, but read by nothing — see the note below |
 | `http_client_config` | `HttpClientConfig` | `HttpClientConfig()` | HTTP timeout and retry tuning |
 
 **End strategies:**
-- `"early"` — stops after the first successful result (fast path)
-- `"exhaustive"` — runs all tool calls even when a result is available (complete data gathering)
+- `"early"` — an output that validates skips the function tools emitted beside it; their bodies
+  never run (fast path)
+- `"graceful"` (default) — the function tools emitted before an output tool complete before it is
+  validated; a pending batch of function tools runs concurrently, and the function tools emitted
+  after the output tool still run
+- `"exhaustive"` — every tool runs in parallel, the output tool included, even when a result is
+  available (complete data gathering)
 
-Under pydantic-ai v2, `"exhaustive"` also carries a **retry-wins** rule: when a function tool
+Under pydantic-ai v2, `"graceful"` and `"exhaustive"` also carry a **retry-wins** rule: when a function tool
 called in the same round as an already-successful output call raises `ModelRetry` — or fails
 argument validation — the output is **suppressed** and the run continues for another model turn
 instead of ending there. pydantic-ai 1.107 had no such rule; an already-successful output always
@@ -559,7 +567,7 @@ config = ReactAgentConfig(
         agent_request_limit=100,  # max run() calls over this agent's lifetime
     ),
     runtime_cfg=RuntimeConfig(
-        end_strategy="exhaustive",
+        end_strategy="graceful",
         http_client_config=HttpClientConfig(timeout=180.0, max_retries=3),
     ),
 )
@@ -634,7 +642,7 @@ differences matter in practice:
 | **Trigger** | **Deliberate** — a human or the model asks for a named entry | **Automatic** — fires on API failure with nobody asking |
 | **Visibility** | **Observable** — `switch_model()` returns the entry now active | **Invisible** — a chain entry firing is not surfaced |
 | **Build time** | **Lazy** — an entry is built only when it is switched to | **Eager** — every entry is built at construction |
-| **Homogeneity** | **Heterogeneous allowed** — entries need not agree on native structured-output support | **Forbidden** — every entry must agree with the primary |
+| **Homogeneity** | **Heterogeneous allowed** — entries need not agree on schema enforcement | **Forbidden** — every entry must agree with the primary |
 
 The last two are the ones that bite.
 
@@ -749,10 +757,12 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 
 ## Providers
 
-| Provider | `ModelConfig.provider` | Auth env var(s) | Native structured output |
-|----------|------------------------|-----------------|--------------------------|
-| OpenAI | `"openai"` | `OPENAI_API_KEY` | ✅ |
-| Azure OpenAI | `"azure"` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | ✅ |
+| Provider | `ModelConfig.provider` | Auth env var(s) | Strict output tool (schema enforced) |
+|----------|------------------------|-----------------|--------------------------------------|
+| OpenAI (Responses API) | `"openai"` | `OPENAI_API_KEY` | ✅ |
+| OpenAI (Chat Completions API) | `"openai-chat"` | `OPENAI_API_KEY` | ✅ |
+| Azure OpenAI (Responses API) | `"azure"` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | ✅ |
+| Azure OpenAI (Chat Completions API) | `"azure-chat"` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | ✅ |
 | Anthropic | `"anthropic"` | `ANTHROPIC_API_KEY` | ✅ |
 | NVIDIA NIM (openai/* models) | `"nvidia"` | `OPENAI_API_KEY` | ✅ |
 | NVIDIA NIM (other models) | `"nvidia"` | `OPENAI_API_KEY` | ❌ |
@@ -761,7 +771,9 @@ a scenario bound to `model_cfg.model` at construction and builds no model at all
 | Google Gemini | `"google-gla"` | `GOOGLE_API_KEY` **or** `GEMINI_API_KEY` (one is mandatory) | ❌ |
 | Mistral AI | `"mistral"` | `MISTRAL_API_KEY` | ❌ |
 
-Providers without native structured output use pydantic-ai's prompt-based extraction fallback.
+Every structured output is an output tool call. On a ✅ route the tool is strict, so the provider
+enforces the schema on its arguments; on a ❌ route it is a non-strict output tool whose arguments
+pydantic-ai validates after the fact.
 
 > **NVIDIA reads `OPENAI_API_KEY`, and a missing key fails late.** `_create_nvidia_model` builds
 > `OpenAIProvider(base_url=..., http_client=...)` and passes **no** `api_key`, so pydantic-ai's
@@ -771,17 +783,17 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > surfaces as a **401 at request time**, not as a configuration error. The endpoint comes from
 > `NVIDIA_BASE_URL`, defaulting to `https://integrate.api.nvidia.com/v1`.
 
-> **OpenRouter is a switchboard, so native output follows the route, not the provider.** Model ids
+> **OpenRouter is a switchboard, so a strict output follows the route, not the provider.** Model ids
 > are OpenRouter `vendor/model` routes (`deepseek/deepseek-chat`), optionally an alias
 > (`~vendor/model-latest`) or tagged (`vendor/model:free`); the alias marker is stripped and the tag
-> ignored. Only allowlisted first-party families get native structured output:
+> ignored. Only allowlisted first-party families get a strict output tool:
 > `openai/gpt-*`, `google/gemini*` and `x-ai/grok*`. The allowlist is by family,
 > not vendor, because a vendor prefix names the author, not the host: an open-weights family such as
-> `google/gemma*` runs on third-party hosts whose JSON-schema constraint
-> suppresses tool calls, so they stay prompt-based. Every family listed must also be supported by
-> pydantic-ai's route profile, or every structured request fails at request time; a family omitted
-> only degrades to prompt-based extraction. The
-> shared default model `gpt-5.2` has no vendor prefix and is rejected by pydantic-ai when the
+> `google/gemma*` runs on third-party hosts that are not trusted to honour a schema, so it stays
+> non-strict. pydantic-ai forwards `strict` only where the route profile allows it, so a listed
+> family the profile does not support degrades silently to a non-strict output tool, as does a
+> family omitted from the list. The
+> shared default model `gpt-6-luna` has no vendor prefix and is rejected by pydantic-ai when the
 > model is built. A missing `OPENROUTER_API_KEY` fails at construction with pydantic-ai's
 > `UserError`, not at request time. genai-prices prices routes under the `openrouter` provider,
 > so cost accounting works unchanged; a response on a route newer than the installed genai-prices
@@ -797,7 +809,7 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > It is sent as the request's `provider` object, is valid only with `provider="openrouter"`, and is
 > per entry: each `fallback_models` entry carries its own routing and never inherits the
 > primary's. `require_parameters: true` makes OpenRouter refuse hosts that ignore a request
-> parameter (e.g. `response_format`), but it does **not** change native-output classification —
+> parameter (e.g. `tools`), but it does **not** change the strict/non-strict classification —
 > the model-family allowlist above stays the sole classifier. Cost is still priced at
 > genai-prices' `openrouter` rate, not the pinned host's.
 
@@ -806,20 +818,20 @@ Providers without native structured output use pydantic-ai's prompt-based extrac
 > Credentials are not consulted, so an ADC-only deployment does not work.
 
 ```python
-# NVIDIA NIM — openai-compatible model (native output)
+# NVIDIA NIM — openai-compatible model (strict output tool)
 ModelConfig(provider="nvidia", model="openai/gpt-oss-120b")
 
-# NVIDIA NIM — non-OpenAI model (no native output)
+# NVIDIA NIM — non-OpenAI model (non-strict output tool)
 ModelConfig(provider="nvidia", model="meta/llama-3.1-8b-instruct")
 
-# OpenRouter — DeepSeek route (prompt-based output)
+# OpenRouter — DeepSeek route (non-strict output tool)
 ModelConfig(provider="openrouter", model="deepseek/deepseek-v4-flash-0731")
 
-# OpenRouter — Google route (native output)
+# OpenRouter — Google route (strict output tool)
 ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
 
 # OpenRouter — pin the host that serves the route, and refuse hosts that
-# would ignore a request parameter such as response_format
+# would ignore a request parameter such as tools
 from akgentic.llm import OpenRouterRouting
 
 ModelConfig(
@@ -837,8 +849,8 @@ ModelConfig(
 API failure (rate limits, 5xx, auth errors, timeouts). `create_model()` wraps the chain in
 pydantic-ai's `FallbackModel`; an empty list — the default — returns the primary model unwrapped.
 Two rules are enforced when the config is constructed: the chain is flat (an entry may not declare
-its own `fallback_models`), and every entry must agree with the primary on native structured-output
-support, because that wrapper is chosen once from the primary's provider before any request is sent.
+its own `fallback_models`), and every entry must agree with the primary on schema enforcement,
+because the output wrapper is chosen once from the primary's provider before any request is sent.
 `context_length` stays primary-only: a fallback firing mid-run does not change the compaction budget.
 
 A content-filter refusal is **not** an API failure and does not advance the chain: an Azure
@@ -931,9 +943,9 @@ effective type is resolved per run, from the model that is live at that moment**
 unused default and is **never again the effective type for any run**.
 
 That is not a detail. Before it, an agent built with `result_type=<a Pydantic model>` kept the
-wrapper chosen from its *original* provider: switch it across the native-output boundary — an
-OpenAI agent moving to Gemini, say — and the run would still be wrapped in `NativeOutput` for a
-provider that has none. Re-resolving per run is what makes a
+wrapper chosen from its *original* provider: switch it across the schema-enforcement boundary — an
+OpenAI agent moving to Gemini, say — and the run would still be wrapped in a strict output tool for a
+provider that enforces no schema. Re-resolving per run is what makes a
 [heterogeneous roster](#roster-vs-fallback-chain) safe.
 
 **`conclude_without_tools()` turns an interrupted turn into an answer — and it is still a
@@ -948,12 +960,16 @@ raises rather than starting another one. Note also the `*`: `deps` and `output_t
 
 What the mechanism does, whether a caller invokes it or the seam asks for it:
 
-- **The tools are removed with `override(tools=[], toolsets=[])`** — the only construct that
-  *replaces* what is registered. A per-run `toolsets=[]` is documented as **additional** toolsets
-  and would leave every tool in place. "Zero tool calls" is not expressible as a limit either:
-  `tool_calls_limit` is `gt=0`.
-- **The run carries its own `RunUsageLimits(run_request_limit=1)`**, not the budget that was just
-  exhausted. With no tools available, one request is what the turn needs.
+- **The function tools are removed with `override(tools=[], toolsets=[])`** — the only construct
+  that *replaces* what is registered. A per-run `toolsets=[]` is documented as **additional**
+  toolsets and would leave every tool in place. "Zero tool calls" is not expressible as a limit
+  either: `tool_calls_limit` is `gt=0`. The output tool, `final_result` (`OUTPUT_TOOL_NAME`), is
+  not a function tool and stays callable: a structured conclusion answers through it.
+- **The run carries its own `RunUsageLimits(run_request_limit=2)`**, not the budget that was just
+  exhausted. The second request pays for one retry, whatever triggered it: a text answer on a
+  route that cannot force a tool call, output-tool arguments that do not validate, a call to a
+  function tool the override removed, or an empty reply to a `str` conclusion. A conclusion that
+  needs a second retry still surfaces the breach.
 - **The agent-tier pre-flight still applies.** An agent whose *lifetime* budget is also spent
   raises `AgentUsageLimitError` from the conclusion. That is the caller's signal to stop trying,
   not a defect to swallow — the lifetime counter is what bounds a retry loop by construction.
@@ -978,15 +994,16 @@ yours after them, so the wrapped `Agent(...)` always receives
 
 ```python
 [LifetimeBudgetCapability, CompactionCapability, EventSourcingCapability,
- LimitRecoveryCapability, MergeableOutputCapability,
+ LimitRecoveryCapability, WordedRetryCapability,
  *(capabilities or [])]
 ```
 
 The stack is never `[]`, even when the argument is omitted — those five are how every run
 enforces the agent-lifetime budget, folds an over-long history, persists its messages, decides
-whether a run-tier breach degrades into an answer, and merges a split `MergeableOutput`. See
+whether a run-tier breach degrades into an answer, and words the retry of an unreadable
+`WordedRetryOutput`. See
 [Run-loop capabilities](#run-loop-capabilities), [Run-tier recovery](#run-tier-recovery) and
-[A reply split in two](#a-reply-split-in-two-or-one-that-cannot-be-read) below.
+[A reply that cannot be read](#a-reply-that-cannot-be-read) below.
 
 `limit_recovery=` is a separate constructor keyword rather than an entry in this sequence, and
 that is deliberate — see [Run-tier recovery](#run-tier-recovery).
@@ -1068,7 +1085,7 @@ or does not end with a `ModelRequest`.
 ### Run-loop capabilities
 
 `ReactAgent` does not implement the lifetime budget, compaction, persistence, the run-tier
-recovery decision or the split-output merge in its run method. All five are standalone
+recovery decision or the worded output retry in its run method. All five are standalone
 pydantic-ai capabilities, exported from `akgentic.llm`, and each is mountable on a bare `Agent`
 of your own:
 
@@ -1077,12 +1094,12 @@ of your own:
 | `LifetimeBudgetCapability(limits=…)` | The agent-**lifetime** budget — one run count and three token caps. Refuses a spent agent before the wrapped run does anything, then folds what the run burned into the lifetime total | `wrap_run`'s head (both refusals — the only enforcement site), `wrap_run`'s `finally` (the usage fold, so tokens a *failed* run burned still count) |
 | `CompactionCapability(strategy=…, context=…, threshold_fn=…, event_factory=…)` | Folds the conversation when provider-reported input tokens cross the armed threshold, applying the result to `ContextManager` **and** to the run's own history | `wrap_run`'s head — once per run by construction: it keeps no per-run state and overrides no `for_run` |
 | `EventSourcingCapability(context=…)` | Hands every message a run produces to `ContextManager.add_message()`, exactly once, in run order; records the run's system-prompt rendering | `after_node_run` (steady state, keeps emission incremental), `before_node_run` (re-anchors the live history), `wrap_run`'s `finally` (closing sweep + system-prompt recording) |
-| `LimitRecoveryCapability()` | The run-tier recovery **policy** — on a `UsageLimitExceeded`, whether the turn degrades into a tool-free conclusion and with what prompt. It only *decides* and records; the conclusion is a sibling run driven by whoever mounted it. Anything that is not a `UsageLimitExceeded` passes straight through without consulting the seam | `on_run_error` — always re-raises, never returns a result to suppress the error |
-| `MergeableOutputCapability()` | Merges a `MergeableOutput` reply split into several JSON objects, and words the retry when one cannot be read; a no-op for any other output type — see [A reply split in two](#a-reply-split-in-two-or-one-that-cannot-be-read) | `before_output_validate` (the merge), `on_output_validate_error` (the retry) |
+| `LimitRecoveryCapability()` | The run-tier recovery **policy** — on a `UsageLimitExceeded`, whether the turn degrades into a conclusion without function tools and with what prompt. It only *decides* and records; the conclusion is a sibling run driven by whoever mounted it. Anything that is not a `UsageLimitExceeded` passes straight through without consulting the seam | `on_run_error` — always re-raises, never returns a result to suppress the error |
+| `WordedRetryCapability()` | Words the retry when a `WordedRetryOutput` cannot be read; a no-op for any other output type — see [A reply that cannot be read](#a-reply-that-cannot-be-read) | `on_output_validate_error` |
 
 **Ordering.** The stack is
 `[LifetimeBudgetCapability, CompactionCapability, EventSourcingCapability,
-LimitRecoveryCapability, MergeableOutputCapability, *yours]`, and the **first capability is the
+LimitRecoveryCapability, WordedRetryCapability, *yours]`, and the **first capability is the
 outermost**: `before_*` hooks fire in list order,
 `after_*` in reverse, and `wrap_run`s nest with the first wrapping all the rest. Each position
 earns its place, and they are not equally load-bearing:
@@ -1106,10 +1123,9 @@ earns its place, and they are not equally load-bearing:
   only records a decision in `on_run_error`, and what protects the conclusion from the breached
   run's dangling tool call is pydantic-ai's own repair on the next run, not any neighbour in the
   list; see [Run-tier recovery](#run-tier-recovery).
-- **Merging last of the internals, ahead of yours.** Its `before_output_validate` fires before
-  yours, so your hook reads the merged text. Its `on_output_validate_error` fires *after* yours —
-  pydantic-ai walks that hook innermost first — so a retry you word yourself passes through it
-  unchanged.
+- **The worded retry last of the internals, ahead of yours.** Its `on_output_validate_error`
+  fires *after* yours — pydantic-ai walks that hook innermost first — so a retry you word
+  yourself passes through it unchanged.
 
 **The order is a default, not a guarantee.** If **any** capability in the chain declares
 `get_ordering()` — a fixed `position`, or a `wraps=` / `wrapped_by=` constraint — pydantic-ai
@@ -1258,7 +1274,7 @@ mounted `outermost` gets the first word on the way in and the *last* word on the
 | `after_model_request` | transform | each model response | `ModelResponse` | replaces the response; `ModelRetry` rejects it |
 | `before_tool_validate` / `after_tool_validate` | transform | per tool call, arg parsing | raw args / validated args | rewrites arguments |
 | `before_tool_execute` / `after_tool_execute` | transform | per tool call, execution | validated args / the tool's return | rewrites arguments or the result |
-| `before_output_validate` | transform | **structured output only**, before parsing | the raw text (or the raw tool arguments) | rewrites the raw output; `ModelRetry` sends it back |
+| `before_output_validate` | transform | **structured output only**, before parsing | the raw output-tool arguments (raw text only under a text output mode) | rewrites the raw output; `ModelRetry` sends it back |
 | `on_output_validate_error` | error | parsing or validation failed | the raw output and the error | **raise** to propagate — a `ModelRetry` becomes the retry prompt — **return** a value to recover |
 | `after_output_validate` | transform | validation succeeded | the parsed value | replaces it; `ModelRetry` sends it back |
 | `before_output_process` / `after_output_process` | transform | **every** output type | the output | rewrites the final value |
@@ -1283,7 +1299,7 @@ One run of `ReactAgent`, with two model requests and a tool call in between. Rea
      └ Compaction                        │  Compaction: fold history if input tokens crossed the
        └ EventSourcing                   │    armed threshold; write to ContextManager AND to the
          └ LimitRecovery                 │    run's own list, as one operation
-           └ MergeableOutput             │  EventSourcing: open the persistence cursor
+           └ WordedRetry                 │  EventSourcing: open the persistence cursor
              └ …yours                    │
    ▼ before_run                          │  MailboxCapability: clear run-local announce-once.
                                          │    Called INSIDE wrap_run, so a run the budget
@@ -1330,11 +1346,10 @@ One run of `ReactAgent`, with two model requests and a tool call in between. Rea
  └───────────────────────────────────────┤
                                          │
  ┌─ CallToolsNode  (final output) ───────┤
- │   ▼ before_output_validate            │  structured output only, on the RAW text.
- │   │                                   │  MergeableOutput: two or more objects back to back,
- │   │                                   │    each valid → output_type.merge(...)
+ │   ▼ before_output_validate            │  structured output only, on the RAW output-tool
+ │   │                                   │    arguments
  │   │ core parse + validation           │
- │   ▲ on_output_validate_error          │  on failure only. MergeableOutput: raise
+ │   ▲ on_output_validate_error          │  on failure only. WordedRetry: raise
  │   │                                   │    ModelRetry(output_type.unreadable_output_error)
  │   ▲ after_output_validate             │  on success only. RecipientCheckCapability
  │   │                                   │    (akgentic-agent): ModelRetry while a recipient
@@ -1393,7 +1408,7 @@ async def handle_limit_exceeded(
 ) -> ConclusionDecision | None: ...
 ```
 
-- **`ConclusionDecision(reason=…)`** asks for one tool-free conclusion, started with `reason` as
+- **`ConclusionDecision(reason=…)`** asks for one conclusion without function tools, started with `reason` as
   its prompt on top of the breached run's history. The default implementation returns
   `ConclusionDecision()`, whose `reason` is `DEFAULT_CONCLUSION_REASON` — **one string, used for
   every kind of run-tier breach.** There is no per-limit wording, and it is not exported from
@@ -1448,43 +1463,37 @@ are; the consumer is left with a single `except UsageLimitError`. Two things the
 currently express are ADR-021 §Q1 and §Q2 — see
 [What a consumer has to handle](#what-a-consumer-has-to-handle).
 
-### A reply split in two, or one that cannot be read
+### A reply that cannot be read
 
-A provider may return one reply as several text parts — OpenAI's Responses API sends a
-`commentary` part before the `final_answer` — and pydantic-ai joins them, so two valid objects
-become `{...}{...}`, which does not parse. Its own retry names only the parse error, which a model
-reads as a format fix rather than as "none of it was used".
+Every structured output is one call to the output tool, `final_result` (`OUTPUT_TOOL_NAME`). When
+that call's arguments do not validate — two objects written back to back as `{...}{...}`, a
+truncated object, a field of the wrong type — pydantic-ai's own retry names only the error, which
+a model reads as a format fix rather than as "none of it was used". The arguments are **never
+merged**: a reply the model did not send as one object is not acted on.
 
-An output model opts in by subclassing `MergeableOutput`:
+An output model opts in to a worded retry by subclassing `WordedRetryOutput`:
 
 ```python
-from collections.abc import Sequence
-from typing import Self
-
 from pydantic import ValidationError
-from akgentic.llm import MergeableOutput
+from akgentic.llm import WordedRetryOutput
 
-class Notes(MergeableOutput):
+class Notes(WordedRetryOutput):
     notes: list[str]
-
-    @classmethod
-    def merge(cls, outputs: Sequence[Self]) -> Self:          # required
-        return cls(notes=[n for output in outputs for n in output.notes])
 
     @classmethod
     def unreadable_output_error(cls, error: ValidationError) -> str:   # optional
         return "None of your notes were kept. ..."
 ```
 
-`MergeableOutputCapability`, which every `ReactAgent` mounts, then:
+`WordedRetryCapability`, which every `ReactAgent` mounts, then words the retry: in
+`on_output_validate_error`, a `ValidationError` on the output type is sent back as
+`unreadable_output_error(error)`. The default reads:
 
-- **merges** — `before_output_validate`: text that is two or more JSON objects back to back, each
-  validating against the output type, becomes `merge(outputs)`. No retry is spent. Anything else —
-  one object, trailing prose, a truncated or invalid object, a merge that fails the schema's own
-  validation — is left to validation;
-- **words the retry** — `on_output_validate_error`: a `ValidationError` on the output type is
-  sent back as `unreadable_output_error(error)`. The default says *none of it was used*, lists
-  one `- loc: msg` line per error, and asks for exactly one object.
+```
+Your reply could not be read, so none of it was used.
+- <loc>: <msg>                       (one line per error)
+Send your whole reply again as one call to final_result.
+```
 
 Any other output type is left alone, and keeps pydantic-ai's retry.
 
@@ -1702,7 +1711,7 @@ run, before the run reads its history, and once per run by construction rather t
 deliberately **not** capabilities: `compact()` and `clear_context()` run outside any agent run,
 where a run-scoped hook has no purchase. `compact()` still reaches the same single fold site the
 auto path does, only with no run in flight. And because `conclude_without_tools()` goes through
-the same capability stack as `run()`, the gate fires for a tool-free conclusion exactly as it
+the same capability stack as `run()`, the gate fires for a conclusion exactly as it
 does for a normal turn.
 
 ### Compaction & Clear Events
@@ -2058,7 +2067,7 @@ src/akgentic/llm/
                     #   ContextObserver and EventMessage protocols
     pricing.py      # estimate_cost() (genai-prices), ModelUsage, RunUsageSummary,
                     #   AgentUsageSummary, aggregate_usage()
-    output.py       # MergeableOutput, MergeableOutputCapability
+    output.py       # OUTPUT_TOOL_NAME, WordedRetryOutput, WordedRetryCapability
     prompts.py      # PromptTemplate, current_datetime_prompt, json_output_reminder_prompt
     providers.py    # create_model(), create_http_client(), get_output_type(),
                     #   create_model_settings()

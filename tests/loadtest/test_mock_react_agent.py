@@ -16,9 +16,22 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from akgentic.llm import ModelConfig, ModelSwitchError, ReactAgent, ReactAgentConfig
+from akgentic.llm import (
+    OUTPUT_TOOL_NAME,
+    ModelConfig,
+    ModelSwitchError,
+    ReactAgent,
+    ReactAgentConfig,
+)
 from akgentic.llm.event import (
     LlmUsageEvent,
     ToolCallEvent,
@@ -655,12 +668,14 @@ def test_run_sync_after_close_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_conclude_without_tools_emits_no_tool_events() -> None:
-    """The mock's conclusion replays a state with NO tool events (AC #17).
+def test_conclude_without_tools_emits_no_function_tool_events() -> None:
+    """The mock's conclusion replays a state with NO function-tool events (AC #17).
 
     ``@Manager``'s matching state carries a tool stub, so a plain ``run()`` on the
     same prompt emits ``ToolCallEvent`` + ``ToolReturnEvent`` — the control that
-    gives this assertion teeth. "No tools" for the mock means that loop is skipped.
+    gives this assertion teeth. "No function tools" for the mock means that loop is
+    skipped. The structured answer itself is a call to the output tool, which is what
+    a real conclusion records, so that is the only tool event left.
     """
     rec = _Recorder()
     agent = _make_agent("@Manager", observer=rec)
@@ -670,7 +685,9 @@ def test_conclude_without_tools_emits_no_tool_events() -> None:
     )
 
     assert [m.recipient for m in out.messages] == ["@Assistant", "@Expert"]
-    assert not [e for e in rec.events if isinstance(e, (ToolCallEvent, ToolReturnEvent))]
+    tool_events = [e for e in rec.events if isinstance(e, (ToolCallEvent, ToolReturnEvent))]
+    assert tool_events
+    assert {e.tool_name for e in tool_events} == {OUTPUT_TOOL_NAME}
 
 
 def test_run_on_the_same_state_does_emit_tool_events() -> None:
@@ -684,28 +701,33 @@ def test_run_on_the_same_state_does_emit_tool_events() -> None:
     assert [e for e in rec.events if isinstance(e, ToolReturnEvent)]
 
 
-def test_conclude_without_tools_writes_no_tool_parts_to_context() -> None:
-    """No synthetic tool call/return parts reach the context either (AC #17)."""
+def test_conclude_without_tools_writes_no_function_tool_parts_to_context() -> None:
+    """No synthetic function-tool call/return parts reach the context either (AC #17).
+
+    The output tool's call and return are the answer, as in a real conclusion.
+    """
     agent = _make_agent("@Manager")
     agent.conclude_without_tools_sync(
         "the sandpile model", deps=_Deps("@Manager"), output_type=_StructuredOutput
     )
 
     messages = agent.context.messages
-    assert not [
-        p
+    call_names = [
+        p.tool_name
         for m in messages
         if isinstance(m, ModelResponse)
         for p in m.parts
         if isinstance(p, ToolCallPart)
     ]
-    assert not [
-        p
+    return_names = [
+        p.tool_name
         for m in messages
         if isinstance(m, ModelRequest)
         for p in m.parts
         if isinstance(p, ToolReturnPart)
     ]
+    assert call_names == [OUTPUT_TOOL_NAME]
+    assert return_names == [OUTPUT_TOOL_NAME]
 
 
 @pytest.mark.asyncio
@@ -726,6 +748,95 @@ async def test_conclude_without_tools_consumes_the_state() -> None:
 
     assert len(first.messages) == 2
     assert second.messages == []
+
+
+# ---------------------------------------------------------------------------
+# A structured answer is an output-tool call, as in a real run
+# ---------------------------------------------------------------------------
+
+
+def _shape(messages: list[ModelMessage]) -> list[tuple[str, list[tuple[str, str | None]]]]:
+    """Each message's kind, and each part's kind and tool name — what a consumer reads."""
+    return [
+        (m.kind, [(p.part_kind, getattr(p, "tool_name", None)) for p in m.parts]) for m in messages
+    ]
+
+
+def _output_returns(messages: list[ModelMessage]) -> list[Any]:
+    return [
+        p.content
+        for m in messages
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart) and p.tool_name == OUTPUT_TOOL_NAME
+    ]
+
+
+def test_a_structured_answer_records_what_a_real_run_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mock's messages have the shape a real ``ReactAgent`` run records.
+
+    The real run answers through the output tool, with no function tools, on the same
+    structured type. Its return text is read off the run, never assumed.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    real = ReactAgent(
+        config=ReactAgentConfig(model_cfg=ModelConfig(provider="openai", model="gpt-4o"))
+    )
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args={"messages": []})]
+        )
+
+    try:
+        with real.pydantic_agent.override(model=FunctionModel(answer)):
+            real.run_sync("anything", output_type=_StructuredOutput)
+        real_messages = list(real.context.messages)
+    finally:
+        real.close()
+
+    mock = _make_agent("@Expert")  # its default state carries no tool stub
+    try:
+        mock.run_sync("anything", deps=_Deps("@Expert"), output_type=_StructuredOutput)
+        mock_messages = list(mock.context.messages)
+    finally:
+        mock.close()
+
+    assert _shape(mock_messages) == _shape(real_messages)
+    assert _output_returns(real_messages)
+    assert _output_returns(mock_messages) == _output_returns(real_messages)
+
+
+def test_the_output_tool_arguments_are_the_answer() -> None:
+    """The call's arguments validate to exactly what the mock returns."""
+    agent = _make_agent("@Manager")
+    out = agent.run_sync(
+        "the sandpile model", deps=_Deps("@Manager"), output_type=_StructuredOutput
+    )
+
+    calls = [
+        p
+        for m in agent.context.messages
+        if isinstance(m, ModelResponse)
+        for p in m.parts
+        if isinstance(p, ToolCallPart) and p.tool_name == OUTPUT_TOOL_NAME
+    ]
+    assert len(calls) == 1
+    assert isinstance(calls[0].args, str)
+    assert _StructuredOutput.model_validate_json(calls[0].args) == out
+    assert len(out.messages) == 2
+
+
+def test_a_str_answer_is_still_text() -> None:
+    """Without a structured output type the final response stays a ``TextPart``."""
+    agent = _make_agent("@Expert")
+    agent.run_sync("anything", deps=_Deps("@Expert"))
+
+    final = agent.context.messages[-1]
+    assert isinstance(final, ModelResponse)
+    assert [p.part_kind for p in final.parts] == ["text"]
 
 
 def test_conclude_without_tools_sync_after_close_raises() -> None:

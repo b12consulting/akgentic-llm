@@ -25,12 +25,12 @@ Key Concepts:
       message text.
     - ContextManager: Message history tracking
     - LifetimeBudgetCapability / CompactionCapability / EventSourcingCapability /
-      LimitRecoveryCapability: the run loop's agent-lifetime budget, its
-      auto-compaction, its persistence and its run-tier recovery policy, each
-      mountable a la carte on any bare pydantic-ai Agent. That is also
-      ReactAgent's mount order.
+      LimitRecoveryCapability / WordedRetryCapability: the run loop's agent-lifetime
+      budget, its auto-compaction, its persistence, its run-tier recovery policy and
+      the worded retry of an unreadable WordedRetryOutput, each mountable a la carte
+      on any bare pydantic-ai Agent. That is also ReactAgent's mount order.
     - ConclusionDecision: what LimitRecoveryCapability's handle_limit_exceeded seam
-      returns to ask for a tool-free conclusion; None asks for none
+      returns to ask for a conclusion without function tools; None asks for none
     - PromptTemplate: Template-based prompts with parameter substitution
 """
 
@@ -84,7 +84,7 @@ from .event import (
     ToolCallEvent,
     ToolReturnEvent,
 )
-from .output import MergeableOutput, MergeableOutputCapability
+from .output import OUTPUT_TOOL_NAME, WordedRetryCapability, WordedRetryOutput
 from .pricing import (
     AgentUsageSummary,
     ModelUsage,
@@ -139,9 +139,11 @@ __all__ = [
     "EventSourcingCapability",
     "LimitRecoveryCapability",
     "ConclusionDecision",
-    # An output model that merges a split reply, and the capability that does it
-    "MergeableOutput",
-    "MergeableOutputCapability",
+    # The output tool's name; an output model that words its own retry, and the
+    # capability that sends it
+    "OUTPUT_TOOL_NAME",
+    "WordedRetryOutput",
+    "WordedRetryCapability",
     # Compaction
     "LlmContextCompactedEvent",
     "LlmContextClearedEvent",

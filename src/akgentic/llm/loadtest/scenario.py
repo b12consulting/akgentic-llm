@@ -50,7 +50,8 @@ class ResponseRequest(BaseModel):
 
 
 class ResponseSpec(BaseModel):
-    """The structured response a state emits as the final ``TextPart``."""
+    """The response a state ends on: an output-tool call when the caller's output_type is
+    structured, a ``TextPart`` when it is ``str``."""
 
     messages: list[ResponseRequest] = Field(default_factory=list)
     text: str | None = None  # used when the caller's output_type is str
