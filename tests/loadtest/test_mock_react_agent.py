@@ -668,7 +668,7 @@ def test_run_sync_after_close_raises() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_conclude_without_tools_emits_no_tool_events() -> None:
+def test_conclude_without_tools_emits_no_function_tool_events() -> None:
     """The mock's conclusion replays a state with NO function-tool events (AC #17).
 
     ``@Manager``'s matching state carries a tool stub, so a plain ``run()`` on the
@@ -701,7 +701,7 @@ def test_run_on_the_same_state_does_emit_tool_events() -> None:
     assert [e for e in rec.events if isinstance(e, ToolReturnEvent)]
 
 
-def test_conclude_without_tools_writes_no_tool_parts_to_context() -> None:
+def test_conclude_without_tools_writes_no_function_tool_parts_to_context() -> None:
     """No synthetic function-tool call/return parts reach the context either (AC #17).
 
     The output tool's call and return are the answer, as in a real conclusion.

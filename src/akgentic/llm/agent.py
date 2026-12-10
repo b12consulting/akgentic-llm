@@ -502,11 +502,12 @@ class ReactAgent:
         conclusion answers through it.
 
         The run carries its own ``RunUsageLimits(run_request_limit=2)`` rather than
-        the budget that was just exhausted. The second request exists only for the
-        text-answer retry: a structured conclusion that answers in text on a route
-        that cannot force a tool call is asked once to call the output tool. A ``str``
-        conclusion answers in text and never retries. It still goes through the normal
-        agent-tier pre-flight, so an agent that has *also* spent its lifetime budget raises
+        the budget that was just exhausted. The second request pays one retry of any
+        kind: a text answer on a route that cannot force a tool call, unreadable
+        output-tool arguments, a call to a function tool the override removed, or an
+        empty reply to a ``str`` conclusion. A conclusion that needs a second retry
+        surfaces the breach. It still goes through the normal agent-tier pre-flight, so
+        an agent that has *also* spent its lifetime budget raises
         ``AgentUsageLimitError`` from here. That is the caller's signal to stop
         trying, not a defect to swallow — the lifetime counter is what bounds the
         retry loop by construction.
@@ -529,8 +530,8 @@ class ReactAgent:
         Raises:
             AgentUsageLimitError: If the agent-lifetime budget rejects this call
                 pre-flight. Terminal — do not retry.
-            RunUsageLimitError: If even the conclusion breaches a run-tier limit — a
-                structured answer still missing after its one text-answer retry.
+            RunUsageLimitError: If even the conclusion breaches a run-tier limit — an
+                answer still missing after its one retry.
         """
         with self._pydantic_agent.override(tools=[], toolsets=[]):
             return await self._run_with_limits(
