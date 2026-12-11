@@ -1,6 +1,7 @@
 """Tests for HTTP client with retry logic and LLM provider factory (providers.py)."""
 
 import json
+from typing import Literal
 from unittest.mock import MagicMock, patch
 
 import httpx2
@@ -985,9 +986,23 @@ class TestCreateModel:
 
         assert bodies[0]["output_config"] == {"effort": "xhigh"}
 
-    @pytest.mark.parametrize("gemini_id", ["gemini-2.5-flash", "gemini-4-hydrogen"])
+    @pytest.mark.parametrize(
+        ("gemini_id", "effort", "expected_thinking"),
+        [
+            ("gemini-2.5-flash", "low", {"thinking_budget": 2048, "include_thoughts": True}),
+            ("gemini-3.5-flash", "medium", {"thinking_level": "MEDIUM", "include_thoughts": True}),
+            ("gemini-4-hydrogen", "low", {"thinking_level": "LOW"}),
+            ("gemini-4-neon", "xhigh", {"thinking_level": "XHIGH"}),
+            ("gemini-2.0-flash", "low", None),
+            ("gemini-4-carbon", None, None),
+        ],
+    )
     async def test_vertex_providers_share_adc_and_route_to_their_own_endpoints(
-        self, monkeypatch: pytest.MonkeyPatch, gemini_id: str
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        gemini_id: str,
+        effort: Literal["low", "medium", "xhigh"] | None,
+        expected_thinking: dict[str, str | int | bool] | None,
     ) -> None:
         monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-test")
         monkeypatch.setenv("CLOUD_ML_REGION", "europe-west1")
@@ -997,13 +1012,13 @@ class TestCreateModel:
         monkeypatch.delenv("ANTHROPIC_VERTEX_BASE_URL", raising=False)
         monkeypatch.delenv("GOOGLE_VERTEX_BASE_URL", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        model_id = "claude-sonnet-4-5@20250929"
+        model_id = "claude-sonnet-4-6"
         credentials = MagicMock(token="test-access-token", expired=False, quota_project_id=None)
         config = ModelConfig(
             provider="anthropic-vertex", model=model_id, max_tokens=64, reasoning_effort="high"
         )
         gemini_config = ModelConfig(
-            provider="google-vertex", model=gemini_id, max_tokens=64, reasoning_effort="low"
+            provider="google-vertex", model=gemini_id, max_tokens=64, reasoning_effort=effort
         )
 
         def handler(request: httpx2.Request) -> httpx2.Response:
@@ -1020,10 +1035,7 @@ class TestCreateModel:
                     f"models/{gemini_id}:generateContent"
                 )
                 assert body["generationConfig"]["maxOutputTokens"] == 64
-                if gemini_id == "gemini-4-hydrogen":
-                    assert body["generationConfig"]["thinkingConfig"] == {"thinking_level": "LOW"}
-                else:
-                    assert "thinkingConfig" not in body["generationConfig"]
+                assert body["generationConfig"].get("thinkingConfig") == expected_thinking
                 return httpx2.Response(
                     200,
                     json={
@@ -1072,6 +1084,18 @@ class TestCreateModel:
     # Google
     # ------------------------------------------------------------------
 
+    @pytest.mark.parametrize("provider", ["google-gla", "google-vertex"])
+    def test_google_rejects_max_effort(
+        self, monkeypatch: pytest.MonkeyPatch, provider: Literal["google-gla", "google-vertex"]
+    ) -> None:
+        monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "vertex-test")
+        monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+        config = ModelConfig(provider=provider, model="gemini-4-hydrogen", reasoning_effort="max")
+
+        with pytest.raises(ValueError, match="Gemini does not support max reasoning_effort"):
+            create_model(config, http_client=MagicMock(spec=httpx2.AsyncClient))
+
     @pytest.mark.parametrize("missing", ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"])
     def test_google_vertex_requires_explicit_project_and_location(
         self, monkeypatch: pytest.MonkeyPatch, missing: str
@@ -1102,12 +1126,15 @@ class TestCreateModel:
             },
         ):
             mock_client = MagicMock(spec=httpx2.AsyncClient)
-            config = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
+            config = ModelConfig(
+                provider="google-gla", model="gemini-3.5-flash", reasoning_effort="medium"
+            )
 
             result = create_model(config, http_client=mock_client)
 
         mock_google_model.assert_called_once()
-        assert mock_google_model.call_args.kwargs["model_name"] == "gemini-2.0-flash"
+        assert mock_google_model.call_args.kwargs["model_name"] == "gemini-3.5-flash"
+        assert mock_google_model.call_args.kwargs["settings"] == {"thinking": "medium"}
         assert result is mock_google_model.return_value
 
     def test_google_http_client_passed_to_provider(self, monkeypatch: pytest.MonkeyPatch) -> None:

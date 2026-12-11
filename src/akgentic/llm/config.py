@@ -118,8 +118,9 @@ class ModelConfig(BaseModel):
         context_length: Model context window in tokens; the budget that auto-triggers
             compaction. None = compaction off. Distinct from max_tokens (the output cap).
         reasoning_effort: Reasoning effort ('low' to 'max') for reasoning models on the
-            OpenAI-compatible providers, OpenRouter and Anthropic. Gemini 4 Hydrogen
-            on Vertex supports 'low' through 'xhigh'.
+            OpenAI-compatible providers, OpenRouter, and Anthropic (direct and Vertex).
+            Gemini (Developer API and Vertex) uses model-specific thinking levels or
+            budgets and does not accept 'max'. Mistral ignores this setting.
         fallback_models: Models tried in order after this one on API failure. The chain is
             flat (an entry may not declare its own fallbacks) and homogeneous (every entry
             must agree with this config on native structured-output support), both enforced
@@ -210,7 +211,7 @@ class ModelConfig(BaseModel):
 
     reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = Field(
         default=None,
-        description="Reasoning effort; on Google, only Gemini 4 Hydrogen via Vertex uses it",
+        description="Model-specific reasoning effort; Gemini does not accept 'max'",
     )
 
     fallback_models: list["ModelConfig"] = Field(

@@ -222,7 +222,7 @@ print(result.title, result.points)
 | `seed` | `int \| None` | `None` | Reproducible outputs (not all providers) |
 | `max_tokens` | `int \| None` | `None` | Max response tokens; `None` = provider max |
 | `context_length` | `int \| None` | `None` | Model context window; the budget that auto-triggers compaction. `None` = compaction off. Distinct from `max_tokens`, which caps output |
-| `reasoning_effort` | `Literal["low","medium","high","xhigh","max"] \| None` | `None` | Reasoning models on `openai`, `openai-chat`, `azure`, `azure-chat`, `nvidia`, `openrouter` and `anthropic`; Gemini 4 Hydrogen on `google-vertex` supports `low` through `xhigh` |
+| `reasoning_effort` | `Literal["low","medium","high","xhigh","max"] \| None` | `None` | Model-specific effort on `openai`, `openai-chat`, `azure`, `azure-chat`, `nvidia`, `openrouter`, `anthropic`, `anthropic-vertex`, `google-gla` and `google-vertex`; ignored by `mistral` |
 | `fallback_models` | `list[ModelConfig]` | `[]` | Models tried in declaration order after this one on API failure — see [Fallback chain](#fallback-chain) |
 | `openrouter_provider` | `OpenRouterRouting \| None` | `None` | OpenRouter host routing (only/order/ignore, allow_fallbacks, require_parameters, …); `provider="openrouter"` only — see [Providers](#providers) |
 
@@ -820,6 +820,16 @@ has access to both models. Configure each provider's project and location indepe
 > **The Gemini Developer API provider (`google-gla`) is API-key only.** It reads `GOOGLE_API_KEY`, falling back to
 > `GEMINI_API_KEY`, and raises `ValueError` when neither is set. Application Default
 > Credentials are not consulted, so an ADC-only deployment does not work.
+
+On both Gemini providers, `reasoning_effort` sets a thinking level for Gemini 3+
+or a token budget for Gemini 2.5. Older models without thinking support ignore it.
+Gemini 4 Hydrogen and Neon support native `xhigh`; for other models, Pydantic AI
+maps `xhigh` like `high` and selects a level the model supports. Gemini does not
+accept `max`. Leave the setting unset to use the model default.
+
+Both `anthropic` and `anthropic-vertex` forward `reasoning_effort` as
+`output_config.effort`. Supported levels depend on the Claude model and endpoint;
+this setting does not enable extended or adaptive thinking on its own.
 
 ```python
 # NVIDIA NIM — openai-compatible model (native output)

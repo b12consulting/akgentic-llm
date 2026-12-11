@@ -661,12 +661,37 @@ def _create_anthropic_vertex_model(
     )
 
 
+def _build_google_settings(config: ModelConfig) -> ModelSettings | None:
+    settings = _build_core_settings(config)
+    effort = config.reasoning_effort
+    if effort is None:
+        return settings
+    if effort == "max":
+        raise ValueError("Gemini does not support max reasoning_effort")
+
+    model_id = config.model.rsplit("/", 1)[-1]
+    if model_id.startswith(("gemini-4-hydrogen", "gemini-4-neon")):
+        from google.genai.types import ThinkingLevel  # noqa: PLC0415
+        from pydantic_ai.models.google import GoogleModelSettings  # noqa: PLC0415
+
+        # Pydantic AI currently maps xhigh to HIGH; these models have a native XHIGH tier.
+        google_settings = cast(GoogleModelSettings, dict(settings or {}))
+        google_settings["google_thinking_config"] = {
+            "thinking_level": ThinkingLevel(effort.upper())
+        }
+        return google_settings
+
+    # Let Pydantic AI pick the supported level or token budget for the model.
+    settings = settings or {}
+    settings["thinking"] = effort
+    return settings
+
+
 def _create_google_vertex_model(
     config: ModelConfig,
     http_client: httpx2.AsyncClient,
 ) -> Model:
-    from google.genai.types import ThinkingLevel  # noqa: PLC0415
-    from pydantic_ai.models.google import GoogleModel, GoogleModelSettings  # noqa: PLC0415
+    from pydantic_ai.models.google import GoogleModel  # noqa: PLC0415
     from pydantic_ai.providers.google_cloud import GoogleCloudProvider  # noqa: PLC0415
 
     project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
@@ -676,17 +701,7 @@ def _create_google_vertex_model(
     if not location:
         raise ValueError("GOOGLE_CLOUD_LOCATION is required for the google-vertex provider")
 
-    settings = _build_core_settings(config)
-    effort = config.reasoning_effort
-    if config.model == "gemini-4-hydrogen" and effort is not None:
-        if effort == "max":
-            raise ValueError("Gemini 4 Hydrogen supports low, medium, high, or xhigh reasoning")
-        google_settings = cast(GoogleModelSettings, dict(settings or {}))
-        google_settings["google_thinking_config"] = {
-            "thinking_level": ThinkingLevel(effort.upper())
-        }
-        settings = google_settings
-
+    settings = _build_google_settings(config)
     return GoogleModel(
         model_name=config.model,
         provider=GoogleCloudProvider(project=project, location=location, http_client=http_client),
@@ -726,7 +741,7 @@ def _create_google_model(
         raise ValueError(
             "GOOGLE_API_KEY or GEMINI_API_KEY environment variable is required for Google provider"
         )
-    settings = _build_core_settings(config)
+    settings = _build_google_settings(config)
     return GoogleModel(
         model_name=config.model,
         provider=GoogleProvider(api_key=api_key, http_client=http_client),
@@ -948,8 +963,9 @@ def create_model(
     Note:
         The reasoning_effort parameter is mapped to ``openai_reasoning_effort`` for
         OpenAI-compatible providers (openai, openai-chat, azure, azure-chat, nvidia), to
-        ``openrouter_reasoning`` for OpenRouter and to ``anthropic_effort`` for Anthropic;
-        other providers ignore it.
+        ``openrouter_reasoning`` for OpenRouter, to ``anthropic_effort`` for Anthropic
+        (direct and Vertex), and to thinking levels or budgets for supported Gemini models
+        (Developer API and Vertex). Mistral ignores it.
     """
     if http_client is None:
         http_client = create_http_client()
