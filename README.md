@@ -222,7 +222,7 @@ print(result.title, result.points)
 | `seed` | `int \| None` | `None` | Reproducible outputs (not all providers) |
 | `max_tokens` | `int \| None` | `None` | Max response tokens; `None` = provider max |
 | `context_length` | `int \| None` | `None` | Model context window; the budget that auto-triggers compaction. `None` = compaction off. Distinct from `max_tokens`, which caps output |
-| `reasoning_effort` | `Literal["low","medium","high","xhigh","max"] \| None` | `None` | Reasoning models on `openai`, `openai-chat`, `azure`, `azure-chat`, `nvidia`, `openrouter` and `anthropic`; ignored by `google-gla` and `mistral` |
+| `reasoning_effort` | `Literal["low","medium","high","xhigh","max"] \| None` | `None` | Reasoning models on `openai`, `openai-chat`, `azure`, `azure-chat`, `nvidia`, `openrouter` and `anthropic`; Gemini 4 Hydrogen on `google-vertex` supports `low` through `xhigh` |
 | `fallback_models` | `list[ModelConfig]` | `[]` | Models tried in declaration order after this one on API failure — see [Fallback chain](#fallback-chain) |
 | `openrouter_provider` | `OpenRouterRouting \| None` | `None` | OpenRouter host routing (only/order/ignore, allow_fallbacks, require_parameters, …); `provider="openrouter"` only — see [Providers](#providers) |
 

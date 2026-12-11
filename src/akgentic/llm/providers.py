@@ -665,7 +665,8 @@ def _create_google_vertex_model(
     config: ModelConfig,
     http_client: httpx2.AsyncClient,
 ) -> Model:
-    from pydantic_ai.models.google import GoogleModel  # noqa: PLC0415
+    from google.genai.types import ThinkingLevel  # noqa: PLC0415
+    from pydantic_ai.models.google import GoogleModel, GoogleModelSettings  # noqa: PLC0415
     from pydantic_ai.providers.google_cloud import GoogleCloudProvider  # noqa: PLC0415
 
     project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
@@ -675,10 +676,21 @@ def _create_google_vertex_model(
     if not location:
         raise ValueError("GOOGLE_CLOUD_LOCATION is required for the google-vertex provider")
 
+    settings = _build_core_settings(config)
+    effort = config.reasoning_effort
+    if config.model == "gemini-4-hydrogen" and effort is not None:
+        if effort == "max":
+            raise ValueError("Gemini 4 Hydrogen supports low, medium, high, or xhigh reasoning")
+        google_settings = cast(GoogleModelSettings, dict(settings or {}))
+        google_settings["google_thinking_config"] = {
+            "thinking_level": ThinkingLevel(effort.upper())
+        }
+        settings = google_settings
+
     return GoogleModel(
         model_name=config.model,
         provider=GoogleCloudProvider(project=project, location=location, http_client=http_client),
-        settings=_build_core_settings(config),
+        settings=settings,
     )
 
 

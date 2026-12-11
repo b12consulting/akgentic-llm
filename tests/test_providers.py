@@ -985,8 +985,9 @@ class TestCreateModel:
 
         assert bodies[0]["output_config"] == {"effort": "xhigh"}
 
+    @pytest.mark.parametrize("gemini_id", ["gemini-2.5-flash", "gemini-4-hydrogen"])
     async def test_vertex_providers_share_adc_and_route_to_their_own_endpoints(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, gemini_id: str
     ) -> None:
         monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-test")
         monkeypatch.setenv("CLOUD_ML_REGION", "europe-west1")
@@ -997,12 +998,13 @@ class TestCreateModel:
         monkeypatch.delenv("GOOGLE_VERTEX_BASE_URL", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         model_id = "claude-sonnet-4-5@20250929"
-        gemini_id = "gemini-2.5-flash"
         credentials = MagicMock(token="test-access-token", expired=False, quota_project_id=None)
         config = ModelConfig(
             provider="anthropic-vertex", model=model_id, max_tokens=64, reasoning_effort="high"
         )
-        gemini_config = ModelConfig(provider="google-vertex", model=gemini_id, max_tokens=64)
+        gemini_config = ModelConfig(
+            provider="google-vertex", model=gemini_id, max_tokens=64, reasoning_effort="low"
+        )
 
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
@@ -1018,6 +1020,10 @@ class TestCreateModel:
                     f"models/{gemini_id}:generateContent"
                 )
                 assert body["generationConfig"]["maxOutputTokens"] == 64
+                if gemini_id == "gemini-4-hydrogen":
+                    assert body["generationConfig"]["thinkingConfig"] == {"thinking_level": "LOW"}
+                else:
+                    assert "thinkingConfig" not in body["generationConfig"]
                 return httpx2.Response(
                     200,
                     json={
