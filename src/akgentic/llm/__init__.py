@@ -84,7 +84,7 @@ from .event import (
     ToolCallEvent,
     ToolReturnEvent,
 )
-from .output import OUTPUT_TOOL_NAME
+from .output import OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE
 from .pricing import (
     AgentUsageSummary,
     ModelUsage,
@@ -139,9 +139,9 @@ __all__ = [
     "EventSourcingCapability",
     "LimitRecoveryCapability",
     "ConclusionDecision",
-    # The output tool's name; an output model that words its own retry, and the
-    # capability that sends it
+    # The output tool's name, and the discard rule at the head of its description
     "OUTPUT_TOOL_NAME",
+    "OUTPUT_TOOL_RULE",
     # Compaction
     "LlmContextCompactedEvent",
     "LlmContextClearedEvent",
