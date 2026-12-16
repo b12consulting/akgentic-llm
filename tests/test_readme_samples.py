@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import Agent, BinaryContent, NativeOutput, UsageLimitExceeded
+from pydantic_ai import Agent, BinaryContent, ToolOutput, UsageLimitExceeded
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models.test import TestModel
@@ -215,9 +215,10 @@ def test_quick_start_tools_and_output_type_sample(agents: Any) -> None:
     # The sample passes output_type=Summary to run_sync. Issuing the request would
     # contact Anthropic, so what is checked instead is the documented wrapping path
     # (§ReactAgent API: "Both are wrapped with get_output_type()"): a provider with
-    # native structured output must yield a NativeOutput wrapper, not the bare type.
+    # schema enforcement must yield a strict output tool, not the bare type.
     wrapped = get_output_type(agent._config.model_cfg, Summary)
-    assert isinstance(wrapped, NativeOutput)
+    assert isinstance(wrapped, ToolOutput)
+    assert wrapped.strict is True
 
     # The tool the sample passes must reach the wrapped agent, not merely be accepted
     # by the constructor.
@@ -257,7 +258,7 @@ def test_model_config_table_fields_exist() -> None:
     """
     defaults = ModelConfig()
     assert defaults.provider == "openai"
-    assert defaults.model == "gpt-5.2"
+    assert defaults.model == "gpt-6-luna"
     assert defaults.temperature is None
     assert defaults.seed is None
     assert defaults.max_tokens is None
@@ -366,7 +367,7 @@ def test_runtime_config_table_defaults() -> None:
     """§RuntimeConfig — the documented defaults, including HttpClientConfig's."""
     runtime = RuntimeConfig()
     assert runtime.retries == 3
-    assert runtime.end_strategy == "exhaustive"
+    assert runtime.end_strategy == "graceful"
     assert runtime.parallel_tool_calls is True
     assert isinstance(runtime.http_client_config, HttpClientConfig)
 
@@ -401,7 +402,7 @@ def test_react_agent_config_composition_sample() -> None:
             agent_request_limit=100,
         ),
         runtime_cfg=RuntimeConfig(
-            end_strategy="exhaustive",
+            end_strategy="graceful",
             http_client_config=HttpClientConfig(timeout=180.0, max_retries=3),
         ),
     )
@@ -416,7 +417,7 @@ def test_react_agent_config_composition_sample() -> None:
     ]
     assert config.run_usage_limits.run_request_limit == 10
     assert config.agent_usage_limits.agent_request_limit == 100
-    assert config.runtime_cfg.end_strategy == "exhaustive"
+    assert config.runtime_cfg.end_strategy == "graceful"
     assert config.runtime_cfg.http_client_config.timeout == 180.0
     assert config.runtime_cfg.http_client_config.max_retries == 3
 
@@ -528,25 +529,25 @@ def test_switching_at_runtime_sample(agents: Any, monkeypatch: pytest.MonkeyPatc
 
 
 def test_nvidia_provider_samples() -> None:
-    """§Providers — the two NVIDIA rows differ on native structured output."""
+    """§Providers — the two NVIDIA rows differ on schema enforcement (strict output tool)."""
     from akgentic.llm.config import _supports_native_output
 
-    native = ModelConfig(provider="nvidia", model="openai/gpt-oss-120b")
-    assert _supports_native_output(native) is True
+    strict = ModelConfig(provider="nvidia", model="openai/gpt-oss-120b")
+    assert _supports_native_output(strict) is True
 
-    prompt_based = ModelConfig(provider="nvidia", model="meta/llama-3.1-8b-instruct")
-    assert _supports_native_output(prompt_based) is False
+    non_strict = ModelConfig(provider="nvidia", model="meta/llama-3.1-8b-instruct")
+    assert _supports_native_output(non_strict) is False
 
 
 def test_openrouter_provider_samples() -> None:
-    """§Providers — the two OpenRouter samples differ on native structured output."""
+    """§Providers — the two OpenRouter samples differ on schema enforcement (strict output tool)."""
     from akgentic.llm.config import _supports_native_output
 
-    prompt_based = ModelConfig(provider="openrouter", model="deepseek/deepseek-v4-flash-0731")
-    assert _supports_native_output(prompt_based) is False
+    non_strict = ModelConfig(provider="openrouter", model="deepseek/deepseek-v4-flash-0731")
+    assert _supports_native_output(non_strict) is False
 
-    native = ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
-    assert _supports_native_output(native) is True
+    strict = ModelConfig(provider="openrouter", model="google/gemini-2.5-flash")
+    assert _supports_native_output(strict) is True
 
 
 def test_openrouter_host_routing_sample() -> None:
@@ -569,7 +570,9 @@ def test_provider_table_native_output_column() -> None:
     from akgentic.llm.config import _supports_native_output
 
     assert _supports_native_output(ModelConfig(provider="openai", model="gpt-4o"))
+    assert _supports_native_output(ModelConfig(provider="openai-chat", model="gpt-4o"))
     assert _supports_native_output(ModelConfig(provider="azure", model="gpt-4o"))
+    assert _supports_native_output(ModelConfig(provider="azure-chat", model="gpt-4o"))
     assert _supports_native_output(ModelConfig(provider="anthropic", model="claude-x"))
     assert _supports_native_output(ModelConfig(provider="openrouter", model="openai/gpt-4o"))
     assert not _supports_native_output(
@@ -642,12 +645,49 @@ def test_fallback_chain_rules_are_enforced_at_construction() -> None:
             ],
         )
 
-    with pytest.raises(ValueError, match="supports_native_output"):
+    with pytest.raises(ValueError, match="schema enforcement"):
         ModelConfig(
-            provider="openai",  # native output: True
+            provider="openai",  # a strict output tool
             model="gpt-4o",
             fallback_models=[ModelConfig(provider="mistral", model="mistral-large")],
         )
+
+
+@pytest.mark.parametrize("provider", ["openai", "google-gla"])  # a strict and a non-strict route
+def test_a_reply_that_cannot_be_read_sample(provider: str) -> None:
+    """§A reply that cannot be read — the model's docstring is the output tool's description.
+
+    That is where an output model states what an unreadable reply means (akgentic-agent's
+    ``StructuredOutput`` does), so ``get_output_type`` must never set a ``description`` of its
+    own on either route.
+    """
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from akgentic.llm import OUTPUT_TOOL_NAME
+    from akgentic.llm.providers import get_output_type
+
+    class Notes(BaseModel):
+        """Your notes for this turn, as one call to this tool.
+
+        A call whose arguments cannot be read is discarded whole: send every note again.
+        """
+
+        notes: list[str]
+
+    seen: list[AgentInfo] = []
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return ModelResponse(parts=[ToolCallPart(OUTPUT_TOOL_NAME, {"notes": ["a"]})])
+
+    config = ModelConfig(provider=provider, model="any")
+    agent = Agent(FunctionModel(answer), output_type=get_output_type(config, Notes))
+
+    assert agent.run_sync("go").output == Notes(notes=["a"])
+    (tool,) = seen[0].output_tools
+    assert tool.name == OUTPUT_TOOL_NAME == "final_result"  # the name the README quotes
+    assert tool.description == inspect.cleandoc(Notes.__doc__ or "")
 
 
 # ---------------------------------------------------------------------------

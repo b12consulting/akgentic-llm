@@ -31,7 +31,7 @@ class RunUsageLimitError(UsageLimitError):
     Requests, tool calls or tokens spent within the turn — pydantic-ai stopped the
     run mid-graph. The agent may still have lifetime budget, so the breach is
     **recovered by default rather than raised**: ``LimitRecoveryCapability``'s seam
-    decides the turn concludes, and ``ReactAgent.run()`` returns that tool-free
+    decides the turn concludes, and ``ReactAgent.run()`` returns that
     conclusion's answer. This class reaches the caller only when the seam declines
     (returns ``None``), when the conclusion it asked for failed or produced nothing
     usable, or from a direct ``conclude_without_tools()`` call, which is never itself

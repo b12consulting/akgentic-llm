@@ -73,8 +73,17 @@ def test_key_exports_present():
     assert hasattr(akgentic.llm, "EventSourcingCapability")
     assert hasattr(akgentic.llm, "LimitRecoveryCapability")
     assert hasattr(akgentic.llm, "ConclusionDecision")
-    assert hasattr(akgentic.llm, "MergeableOutput")
-    assert hasattr(akgentic.llm, "MergeableOutputCapability")
+    assert hasattr(akgentic.llm, "OUTPUT_TOOL_NAME")
+    # The merge and the worded retry are removed, with no alias: none may reappear. An output
+    # model states what an unreadable reply means in its own description instead.
+    assert not hasattr(akgentic.llm, "WordedRetryOutput")
+    assert not hasattr(akgentic.llm, "WordedRetryCapability")
+    assert not hasattr(akgentic.llm.output, "error_lines")
+    assert not hasattr(akgentic.llm, "MergeableOutput")
+    assert not hasattr(akgentic.llm, "MergeableOutputCapability")
+    assert not hasattr(akgentic.llm.output, "MergeableOutput")
+    assert not hasattr(akgentic.llm.output, "MergeableOutputCapability")
+    assert not hasattr(akgentic.llm.output, "merge_outputs")
     # Removed with #155 — pydantic-ai 2.38 repairs dangling tool calls itself; must not reappear.
     assert not hasattr(akgentic.llm, "HealingCapability")
 
