@@ -653,30 +653,41 @@ def test_fallback_chain_rules_are_enforced_at_construction() -> None:
         )
 
 
-def test_a_reply_that_cannot_be_read_sample() -> None:
-    """§A reply that cannot be read — the subclass words its retry; the default is as quoted."""
-    from pydantic import ValidationError
+@pytest.mark.parametrize("provider", ["openai", "google-gla"])  # a strict and a non-strict route
+def test_a_reply_that_cannot_be_read_sample(provider: str) -> None:
+    """§A reply that cannot be read — the model's docstring is the output tool's description.
 
-    from akgentic.llm import OUTPUT_TOOL_NAME, WordedRetryOutput
+    That is where an output model states what an unreadable reply means (akgentic-agent's
+    ``StructuredOutput`` does), so ``get_output_type`` must never set a ``description`` of its
+    own on either route.
+    """
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-    class Notes(WordedRetryOutput):
+    from akgentic.llm import OUTPUT_TOOL_NAME
+    from akgentic.llm.providers import get_output_type
+
+    class Notes(BaseModel):
+        """Your notes for this turn, as one call to this tool.
+
+        A call whose arguments cannot be read is discarded whole: send every note again.
+        """
+
         notes: list[str]
 
-        @classmethod
-        def unreadable_output_error(cls, error: ValidationError) -> str:  # optional
-            return "None of your notes were kept. ..."
+    seen: list[AgentInfo] = []
 
-    class Plain(WordedRetryOutput):
-        notes: list[str]
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return ModelResponse(parts=[ToolCallPart(OUTPUT_TOOL_NAME, {"notes": ["a"]})])
 
-    with pytest.raises(ValidationError) as raised:
-        Plain.model_validate_json('{"notes": ["a"]}{"notes": ["b"]}')
+    config = ModelConfig(provider=provider, model="any")
+    agent = Agent(FunctionModel(answer), output_type=get_output_type(config, Notes))
 
-    assert Notes.unreadable_output_error(raised.value) == "None of your notes were kept. ..."
-    lines = Plain.unreadable_output_error(raised.value).splitlines()
-    assert lines[0] == "Your reply could not be read, so none of it was used."
-    assert lines[-1] == f"Send your whole reply again as one call to {OUTPUT_TOOL_NAME}."
-    assert OUTPUT_TOOL_NAME == "final_result"  # the name the README quotes
+    assert agent.run_sync("go").output == Notes(notes=["a"])
+    (tool,) = seen[0].output_tools
+    assert tool.name == OUTPUT_TOOL_NAME == "final_result"  # the name the README quotes
+    assert tool.description == inspect.cleandoc(Notes.__doc__ or "")
 
 
 # ---------------------------------------------------------------------------

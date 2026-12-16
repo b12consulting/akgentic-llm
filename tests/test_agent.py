@@ -49,7 +49,6 @@ from akgentic.llm import (
     RuntimeConfig,
     UsageLimitError,
     UserPrompt,
-    WordedRetryCapability,
 )
 from akgentic.llm.capabilities import DEFAULT_CONCLUSION_REASON
 from akgentic.llm.compaction import SummarizingCompaction
@@ -352,7 +351,6 @@ class TestReactAgentInit:
             CompactionCapability,
             EventSourcingCapability,
             LimitRecoveryCapability,
-            WordedRetryCapability,
         ]
         start = types.index(LifetimeBudgetCapability)
         assert types[start : start + len(expected)] == expected

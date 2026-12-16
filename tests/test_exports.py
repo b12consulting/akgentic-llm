@@ -74,9 +74,11 @@ def test_key_exports_present():
     assert hasattr(akgentic.llm, "LimitRecoveryCapability")
     assert hasattr(akgentic.llm, "ConclusionDecision")
     assert hasattr(akgentic.llm, "OUTPUT_TOOL_NAME")
-    assert hasattr(akgentic.llm, "WordedRetryOutput")
-    assert hasattr(akgentic.llm, "WordedRetryCapability")
-    # Renamed with the merge removed, with no alias: the old names must not reappear.
+    # The merge and the worded retry are removed, with no alias: none may reappear. An output
+    # model states what an unreadable reply means in its own description instead.
+    assert not hasattr(akgentic.llm, "WordedRetryOutput")
+    assert not hasattr(akgentic.llm, "WordedRetryCapability")
+    assert not hasattr(akgentic.llm.output, "error_lines")
     assert not hasattr(akgentic.llm, "MergeableOutput")
     assert not hasattr(akgentic.llm, "MergeableOutputCapability")
     assert not hasattr(akgentic.llm.output, "MergeableOutput")

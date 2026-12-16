@@ -48,7 +48,6 @@ from .event import (
     LlmSystemPromptEvent,
     LlmUsageEvent,
 )
-from .output import WordedRetryCapability
 from .pricing import aggregate_usage
 from .providers import create_http_client, create_model, get_output_type
 
@@ -138,23 +137,22 @@ class ReactAgent:
             result_type: Type for agent result validation (default: str)
             observer: Context observer to register automatically (optional)
             capabilities: Optional sequence of pydantic-ai AgentCapability instances.
-                They are NOT forwarded unchanged: five internal capabilities —
+                They are NOT forwarded unchanged: four internal capabilities —
                 LifetimeBudgetCapability, then CompactionCapability, then
-                EventSourcingCapability, then LimitRecoveryCapability, then
-                WordedRetryCapability — are mounted ahead of them, because those
-                five own the agent-lifetime budget, auto-compaction, persistence,
-                system-prompt recording, the run-tier recovery decision (whether a
-                breached turn concludes instead of raising — see `limit_recovery`
-                below) and the worded retry of an unreadable WordedRetryOutput for
-                every run this agent drives.
+                EventSourcingCapability, then LimitRecoveryCapability — are mounted
+                ahead of them, because those four own the agent-lifetime budget,
+                auto-compaction, persistence, system-prompt recording and the
+                run-tier recovery decision (whether a breached turn concludes instead
+                of raising — see `limit_recovery` below) for every run this agent
+                drives.
                 The budget is outermost so a run it refuses reaches none of the others —
                 including the summarizer LLM call.
                 That is the MOUNT order, and it is a default rather than a guarantee:
                 pydantic-ai's CombinedCapability topologically re-sorts the whole chain
                 as soon as ANY capability declares get_ordering(), so a caller declaring
-                position='outermost' — or wraps=[...] naming one of the five — lands
-                ahead of them. None of the five declares an ordering, so a caller that
-                declares nothing does sit inside all five, and the two consequences below
+                position='outermost' — or wraps=[...] naming one of the four — lands
+                ahead of them. None of the four declares an ordering, so a caller that
+                declares nothing does sit inside all four, and the two consequences below
                 hold for that caller. A caller that re-sorts itself gets neither.
                 First: a capability sees only the POST-compaction history, never what
                 compaction folded away — the fold happens in CompactionCapability's
@@ -256,11 +254,18 @@ class ReactAgent:
             event_factory=self._build_compaction_event,
         )
 
+        # Persistence — every message a run produces handed to the ContextManager once, in
+        # run order, plus the run's system-prompt rendering. Unlike the two above, nothing
+        # reads it back: it is a template, and its ``for_run`` hands each run a fresh copy
+        # with its own cursor. It is the third entry of the capability stack below.
+        self._event_sourcing = EventSourcingCapability(context=self._context)
+
         # The run-tier recovery POLICY — whether a breached turn concludes instead of
-        # raising, and with what prompt. Held on the instance for the same reason as the two
-        # above: ``_run_with_limits`` reads the decision back off this exact object, which is
-        # also why the class must not override ``for_run``. A caller's subclass arrives here
-        # and replaces the default; it is never mounted alongside it.
+        # raising, and with what prompt. Held on the instance for the same reason as the
+        # budget and the compactor: ``_run_with_limits`` reads the decision back off this
+        # exact object, which is also why the class must not override ``for_run``. A
+        # caller's subclass arrives here and replaces the default; it is never mounted
+        # alongside it.
         self._limit_recovery = limit_recovery or LimitRecoveryCapability()
 
         # The whole capability stack, assembled once, here — the only place its order is
@@ -277,11 +282,8 @@ class ReactAgent:
         capability_stack: list[AgentCapability[Any]] = [
             self._budget,
             self._compactor,
-            EventSourcingCapability(context=self._context),
+            self._event_sourcing,
             self._limit_recovery,
-            # Words the retry of an unreadable WordedRetryOutput; a no-op for any other
-            # output type.
-            WordedRetryCapability(),
             *(capabilities or []),
         ]
 
