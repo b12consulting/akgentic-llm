@@ -46,7 +46,7 @@ from pydantic_ai.settings import ModelSettings
 from tenacity import retry_if_exception, stop_after_attempt, wait_random_exponential
 
 from .config import ModelConfig, _supports_native_output
-from .output import OUTPUT_TOOL_NAME
+from .output import OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE
 
 if TYPE_CHECKING:
     from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
@@ -203,6 +203,11 @@ def get_output_type[T](
     OpenRouter ``anthropic/*`` route with ``reasoning_effort`` set, for one). A
     ``ToolOutput`` fixes the mode to an output tool.
 
+    The tool's description is :data:`OUTPUT_TOOL_RULE`, which pydantic-ai puts in front of
+    the output model's own docstring: an unreadable call is discarded whole, so resend
+    everything. Set here, the rule holds for every output model, a docstring-less subclass
+    included, since a docstring is not inherited.
+
     For providers that enforce a JSON schema (OpenAI, Azure, Anthropic, NVIDIA OpenAI
     models, and OpenRouter ``openai/gpt-``, ``google/gemini`` and ``x-ai/grok`` routes),
     the tool is ``strict=True`` so the provider enforces the schema.
@@ -217,7 +222,8 @@ def get_output_type[T](
         output_type: The desired result type (a Pydantic model, primitive or None).
 
     Returns:
-        ``ToolOutput(output_type, name=OUTPUT_TOOL_NAME)`` for a structured type,
+        ``ToolOutput(output_type, name=OUTPUT_TOOL_NAME, description=OUTPUT_TOOL_RULE)``
+        for a structured type,
         with ``strict=True`` on a schema-enforcing route; ``output_type`` unchanged
         for ``str`` and ``None``.
 
@@ -247,8 +253,10 @@ def get_output_type[T](
     if output_type is str or output_type is None:
         return output_type
     if _supports_native_output(config):
-        return ToolOutput(output_type, name=OUTPUT_TOOL_NAME, strict=True)
-    return ToolOutput(output_type, name=OUTPUT_TOOL_NAME)
+        return ToolOutput(
+            output_type, name=OUTPUT_TOOL_NAME, description=OUTPUT_TOOL_RULE, strict=True
+        )
+    return ToolOutput(output_type, name=OUTPUT_TOOL_NAME, description=OUTPUT_TOOL_RULE)
 
 
 def create_model_settings(config: ModelConfig) -> ModelSettings | None:

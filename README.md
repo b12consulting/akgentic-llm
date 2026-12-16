@@ -1463,25 +1463,27 @@ truncated object, a field of the wrong type — pydantic-ai's own retry sends th
 model calls the tool again. The arguments are **never merged**: a reply the model did not send as
 one object is not acted on.
 
-What the model should do about it belongs in the output model's **docstring**, which
-`get_output_type` leaves as the output tool's description, so the model reads it on every turn,
-before it errs:
+What the model should do about it, `get_output_type` states for every output model: the output
+tool's description opens with `OUTPUT_TOOL_RULE`, and pydantic-ai appends the model's own docstring
+after it. The model reads it on every turn, before it errs:
 
 ```python
 from pydantic import BaseModel
 
 class Notes(BaseModel):
-    """Your notes for this turn, as one call to this tool.
-
-    A call whose arguments cannot be read is discarded whole: send every note again.
-    """
+    """Your notes for this turn, as one call to this tool."""
 
     notes: list[str]
+
+# The output tool's description:
+# "A call to this tool whose arguments cannot be read is discarded whole: nothing in it is kept.
+#  Send everything again in one corrected call. Your notes for this turn, as one call to this tool."
 ```
 
-`akgentic-agent`'s `StructuredOutput` says the same of its messages. Measured on `gpt-6-luna`, the
-stock retry with that sentence in the description recovers as reliably as a custom retry message
-(ADR-027 D4).
+A docstring is not inherited, so the rule is never left to one: a subclass without a docstring, or
+a custom output model, still carries it. The docstring says what the reply holds. Measured on
+`gpt-6-luna`, the stock retry with the rule in the description recovers as reliably as a custom
+retry message (ADR-027 D4).
 
 ## Multimodal Prompts
 
@@ -2063,7 +2065,7 @@ src/akgentic/llm/
                     #   ContextObserver and EventMessage protocols
     pricing.py      # estimate_cost() (genai-prices), ModelUsage, RunUsageSummary,
                     #   AgentUsageSummary, aggregate_usage()
-    output.py       # OUTPUT_TOOL_NAME
+    output.py       # OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE
     prompts.py      # PromptTemplate, current_datetime_prompt, json_output_reminder_prompt
     providers.py    # create_model(), create_http_client(), get_output_type(),
                     #   create_model_settings()

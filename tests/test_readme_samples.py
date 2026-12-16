@@ -653,27 +653,38 @@ def test_fallback_chain_rules_are_enforced_at_construction() -> None:
         )
 
 
-@pytest.mark.parametrize("provider", ["openai", "google-gla"])  # a strict and a non-strict route
-def test_a_reply_that_cannot_be_read_sample(provider: str) -> None:
-    """§A reply that cannot be read — the model's docstring is the output tool's description.
+class _Notes(BaseModel):
+    """Your notes for this turn, as one call to this tool."""
 
-    That is where an output model states what an unreadable reply means (akgentic-agent's
-    ``StructuredOutput`` does), so ``get_output_type`` must never set a ``description`` of its
-    own on either route.
+    notes: list[str]
+
+
+class _NotesSubclass(_Notes):
+    pass  # no docstring at all: Python does not inherit _Notes's
+
+
+@pytest.mark.parametrize("provider", ["openai", "google-gla"])  # a strict and a non-strict route
+@pytest.mark.parametrize(
+    ("output_model", "expected_tail"),
+    [
+        (_Notes, ". Your notes for this turn, as one call to this tool."),
+        (_NotesSubclass, ""),
+    ],
+)
+def test_a_reply_that_cannot_be_read_sample(
+    provider: str, output_model: type[_Notes], expected_tail: str
+) -> None:
+    """§A reply that cannot be read — every output tool's description opens with the rule.
+
+    ``get_output_type`` sets it on both routes; pydantic-ai appends the model's own docstring.
+    A docstring is not inherited, so a subclass without one must still carry the rule rather
+    than fall back to pydantic-ai's default description.
     """
     from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-    from akgentic.llm import OUTPUT_TOOL_NAME
+    from akgentic.llm import OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE
     from akgentic.llm.providers import get_output_type
-
-    class Notes(BaseModel):
-        """Your notes for this turn, as one call to this tool.
-
-        A call whose arguments cannot be read is discarded whole: send every note again.
-        """
-
-        notes: list[str]
 
     seen: list[AgentInfo] = []
 
@@ -682,12 +693,13 @@ def test_a_reply_that_cannot_be_read_sample(provider: str) -> None:
         return ModelResponse(parts=[ToolCallPart(OUTPUT_TOOL_NAME, {"notes": ["a"]})])
 
     config = ModelConfig(provider=provider, model="any")
-    agent = Agent(FunctionModel(answer), output_type=get_output_type(config, Notes))
+    agent = Agent(FunctionModel(answer), output_type=get_output_type(config, output_model))
 
-    assert agent.run_sync("go").output == Notes(notes=["a"])
+    assert agent.run_sync("go").output == output_model(notes=["a"])
     (tool,) = seen[0].output_tools
     assert tool.name == OUTPUT_TOOL_NAME == "final_result"  # the name the README quotes
-    assert tool.description == inspect.cleandoc(Notes.__doc__ or "")
+    assert tool.description == OUTPUT_TOOL_RULE + expected_tail
+    assert "Send everything again in one corrected call" in (tool.description or "")
 
 
 # ---------------------------------------------------------------------------
