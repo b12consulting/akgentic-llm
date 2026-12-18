@@ -3281,6 +3281,26 @@ class TestReactAgentResolvesCompaction:
         assert isinstance(agent._compaction, SummarizingCompaction)
         assert agent._compaction._model_cfg is summary_cfg
 
+    def test_price_models_cover_roster_fallbacks_and_summarizer(self) -> None:
+        """#184: every reachable model with a price_model is in the context's price table."""
+        config = ReactAgentConfig(
+            model_cfg=ModelConfig(
+                provider="openai",
+                model="main-1",
+                price_model="gpt-4o",
+                fallback_models=[ModelConfig(provider="openai", model="back-1", price_model="o3")],
+            ),
+            compaction_cfg=CompactionConfig(
+                summary_model_cfg=ModelConfig(model="sum-1", price_model="gpt-4o-mini")
+            ),
+        )
+        agent = ReactAgent(config=config)
+        assert agent._context._price_models == {
+            "main-1": "gpt-4o",
+            "back-1": "o3",
+            "sum-1": "gpt-4o-mini",
+        }
+
     @pytest.mark.asyncio
     async def test_aclose_closes_the_single_shared_client_once(self, minimal_config):
         """aclose() releases the one client the summarizer shares; a 2nd call is a no-op."""

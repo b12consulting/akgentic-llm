@@ -1076,6 +1076,20 @@ class TestReactAgentConfigModelRoster:
                 {"model_cfg": [{"model": "gpt-4o"}, {"provider": "openai", "model": "gpt-4o"}]}
             )
 
+    def test_one_model_name_with_two_price_models_rejected(self) -> None:
+        """#184: a reply named 'dep-1' could be priced either way, so the config is refused."""
+        with pytest.raises(ValidationError, match="'dep-1' is priced as both 'gpt-4o' and 'o3'"):
+            ReactAgentConfig(
+                model_cfg=ModelConfig(
+                    provider="azure",
+                    model="dep-1",
+                    price_model="gpt-4o",
+                    fallback_models=[
+                        ModelConfig(provider="azure-chat", model="dep-1", price_model="o3")
+                    ],
+                )
+            )
+
     def test_distinct_keys_accepted(self):
         """Same model name on different providers is not a duplicate — AC 6."""
         config = ReactAgentConfig(

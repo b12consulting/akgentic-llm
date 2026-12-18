@@ -118,12 +118,15 @@ class ContextManager:
     def __init__(
         self,
         max_messages: int | None = None,
+        price_models: dict[str, str] | None = None,
     ) -> None:
         """Initialize context manager.
 
         Args:
             max_messages: Maximum messages to keep (None = unlimited).
                 System messages are always preserved.
+            price_models: Returned model name -> model to price it as; names not in it
+                are priced as themselves.
 
         Raises:
             ValueError: If max_messages is negative.
@@ -131,6 +134,7 @@ class ContextManager:
         if max_messages is not None and max_messages < 0:
             raise ValueError(f"max_messages must be non-negative, got {max_messages}")
         self._max_messages = max_messages
+        self._price_models = price_models or {}
         self._messages: list[ModelMessage] = []
         self._observers: list[ContextObserver] = []
         self._last_system_prompt_hash: str | None = None
@@ -335,7 +339,7 @@ class ContextManager:
                 cache_write_tokens=usage.cache_write_tokens,
                 requests=usage.requests,
                 estimated_cost_usd=estimate_cost(
-                    model_name,
+                    self._price_models.get(model_name, model_name),
                     provider_name,
                     usage.input_tokens,
                     usage.output_tokens,

@@ -205,7 +205,7 @@ class ReactAgent:
         self._result_type = result_type
 
         # Create context manager (no max_messages by default)
-        self._context = ContextManager()
+        self._context = ContextManager(price_models=config.price_models)
 
         # Register observer if provided
         if observer:
