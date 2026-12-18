@@ -316,6 +316,19 @@ class TestUsageEventStamp:
         )
         assert event.estimated_cost_usd == 0.0
 
+    def test_deployment_is_priced_as_its_price_model(self) -> None:
+        """#184: an Azure deployment name is priced as the model it maps to, and kept as is."""
+        manager = ContextManager(price_models={"gpt-4o-1": "gpt-4o"})
+        capture = EventCapture()
+        manager.subscribe(capture)
+        manager.add_message(_response_with_usage(model_name="gpt-4o-1", provider_name="azure"))
+        [event] = [e for e in capture.events if isinstance(e, LlmUsageEvent)]
+        assert event.model_name == "gpt-4o-1"
+        assert event.estimated_cost_usd == pytest.approx(
+            estimate_cost("gpt-4o", "azure", 100, 50, 10, 20)
+        )
+        assert event.estimated_cost_usd > 0.0
+
     def test_openrouter_route_stamps_under_its_own_provider(self) -> None:
         event = _emitted_usage_event(
             _response_with_usage(

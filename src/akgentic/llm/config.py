@@ -190,6 +190,14 @@ class ModelConfig(BaseModel):
         description="Model identifier (e.g., gpt-6-luna, claude-3-5-sonnet-20241022)",
     )
 
+    price_model: str | None = Field(
+        default=None,
+        description=(
+            "Model to price this model's responses as, when the name the provider returns "
+            "is not one genai-prices knows (e.g. an Azure deployment). None = the returned name."
+        ),
+    )
+
     temperature: float | None = Field(
         default=None, ge=0.0, le=2.0, description="Sampling temperature (0.0-2.0)"
     )
@@ -1079,4 +1087,36 @@ class ReactAgentConfig(BaseModel):
                 f"model_cfg '{active}' is not in model_roster ({', '.join(keys)}); "
                 "the active model must be one of the declared roster entries"
             )
+        return self
+
+    @property
+    def price_models(self) -> dict[str, str]:
+        """Model name -> ``price_model``, over every model this agent can reach.
+
+        Covers ``model_cfg``, the roster, their ``fallback_models`` and the summarizer's
+        ``summary_model_cfg``. Models without a ``price_model`` are left out.
+
+        Raises:
+            ValueError: If one model name is given two different ``price_model`` values;
+                its responses could then be priced either way.
+        """
+        reachable = [self.model_cfg, *self.model_roster]
+        if self.compaction_cfg.summary_model_cfg is not None:
+            reachable.append(self.compaction_cfg.summary_model_cfg)
+        table: dict[str, str] = {}
+        for cfg in reachable:
+            for m in (cfg, *cfg.fallback_models):
+                if m.price_model is None:
+                    continue
+                if table.setdefault(m.model, m.price_model) != m.price_model:
+                    raise ValueError(
+                        f"model '{m.model}' is priced as both '{table[m.model]}' and "
+                        f"'{m.price_model}'; one model name takes one price_model"
+                    )
+        return table
+
+    @model_validator(mode="after")
+    def _reject_conflicting_price_models(self) -> "ReactAgentConfig":
+        """One model name, one ``price_model``: fail at config time, not at billing."""
+        self.price_models
         return self
