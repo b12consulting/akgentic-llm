@@ -23,6 +23,8 @@ Key Concepts:
     - UsageLimitError: Base of both; catch it to handle either tier, catch a
       subclass to react to one. The tiers are told apart by class, never by
       message text.
+    - NoModelAnsweredError: The model, or every model of its fallback chain, failed;
+      its text names each model tried and the cause
     - ContextManager: Message history tracking
     - LifetimeBudgetCapability / CompactionCapability / EventSourcingCapability /
       LimitRecoveryCapability: the run loop's agent-lifetime budget, its
@@ -84,6 +86,7 @@ from .event import (
     ToolCallEvent,
     ToolReturnEvent,
 )
+from .model_failure import NoModelAnsweredError
 from .output import OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE
 from .pricing import (
     AgentUsageSummary,
@@ -120,6 +123,7 @@ __all__ = [
     "UsageLimitError",  # base of both tiers — catch it to handle either
     "RunUsageLimitError",
     "AgentUsageLimitError",
+    "NoModelAnsweredError",
     # The one refusal class of ReactAgent.switch_model — a ValueError subclass, so an
     # existing `except ValueError` still catches it.
     "ModelSwitchError",

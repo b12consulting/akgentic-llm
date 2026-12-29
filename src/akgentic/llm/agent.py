@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from pydantic_ai import Agent, AgentCapability, BinaryContent, UsageLimitExceeded
 from pydantic_ai import UsageLimits as PydanticUsageLimits
+from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import RunUsage
 
@@ -48,6 +49,7 @@ from .event import (
     LlmSystemPromptEvent,
     LlmUsageEvent,
 )
+from .model_failure import NoModelAnsweredError, describe_model_failure
 from .pricing import aggregate_usage
 from .providers import create_http_client, create_model, get_output_type
 
@@ -472,6 +474,8 @@ class ReactAgent:
                 ORIGINAL breach, never the secondary failure.
             UsageLimitError: Base of both — catch this instead of the subclasses when
                 the caller does not care which tier fired.
+            NoModelAnsweredError: If the model, or every model of its fallback chain,
+                failed. Its text names each model tried and the cause.
         """
         return await self._run_with_limits(
             user_prompt,
@@ -534,6 +538,7 @@ class ReactAgent:
                 pre-flight. Terminal — do not retry.
             RunUsageLimitError: If even the conclusion breaches a run-tier limit — an
                 answer still missing after its one retry.
+            NoModelAnsweredError: If no model answered the conclusion.
         """
         with self._pydantic_agent.override(tools=[], toolsets=[]):
             return await self._run_with_limits(
@@ -562,6 +567,7 @@ class ReactAgent:
         Raises:
             RuntimeError: If the agent has been closed.
             UsageLimitError: Whatever :meth:`conclude_without_tools` raised.
+            NoModelAnsweredError: If no model answered the conclusion.
         """
         if self._closed or self._loop.is_closed():
             raise RuntimeError("ReactAgent is closed")
@@ -612,6 +618,8 @@ class ReactAgent:
             AgentUsageLimitError: Raised pre-flight by either agent-tier check.
             RunUsageLimitError: Raised when pydantic-ai breaches a run-tier limit and
                 no conclusion was driven, or the conclusion failed.
+            NoModelAnsweredError: Raised from the provider's error, or from the group of
+                them when a whole fallback chain failed.
             Exception: Anything else the run raised, propagating unchanged — the
                 object and its ``__traceback__`` are the caller's, not this
                 method's, to alter, because that is what
@@ -634,13 +642,16 @@ class ReactAgent:
         # threaded in from `run()`: a tool may call `switch_model` mid-run, so a value
         # hoisted one frame up is already stale by the time the conclusion runs. The
         # `Agent`'s constructor arguments stay as unused defaults — it is never rebuilt.
+        # Bound to a local for the same reason: after a mid-run switch, `self._model` is no
+        # longer the model that failed.
+        model = self._model
         try:
             result = await self._pydantic_agent.run(
                 user_prompt=user_prompt,
                 deps=deps,
                 usage_limits=pydantic_limits,
                 message_history=self._context.messages,
-                model=self._model,
+                model=model,
                 output_type=get_output_type(
                     self._config.model_cfg, output_type or self._result_type
                 ),
@@ -653,6 +664,8 @@ class ReactAgent:
             return await self._conclude_after_breach(
                 decision, e, deps=deps, output_type=output_type
             )
+        except (ModelAPIError, FallbackExceptionGroup) as e:
+            raise NoModelAnsweredError(describe_model_failure(e, model)) from e
 
     async def _conclude_after_breach(
         self,
@@ -863,6 +876,7 @@ class ReactAgent:
                 recovery seam declined, or the conclusion it asked for failed or
                 produced nothing usable. A recovered run-tier breach RETURNS the
                 conclusion's answer from here, exactly as it does from run().
+            NoModelAnsweredError: If no model answered (see run()).
         """
         # Always run on the agent's own loop so the httpx2 connection pool stays
         # bound to ONE stable loop across calls. There is no asyncio.run()
