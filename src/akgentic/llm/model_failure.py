@@ -116,10 +116,11 @@ def _provider_message(body: object) -> str | None:
     except ValueError:
         return None
     detail = parsed.error if isinstance(parsed, _ErrorEnvelope) else parsed
-    return detail.message.strip() or None
+    # google-genai wraps a reply that is not JSON as `{"message": <the raw text>}`.
+    return _plain_message(detail.message)
 
 
 def _plain_message(text: str) -> str | None:
-    """A body that is not JSON is itself the message, unless it is HTML or truncated JSON."""
+    """The text itself, or ``None`` when it is blank, HTML or JSON, which is a raw body."""
     text = text.strip()
-    return None if text.startswith(("<", "{")) else text or None
+    return None if text.startswith(("<", "{", "[{")) else text or None

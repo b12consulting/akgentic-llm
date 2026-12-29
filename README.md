@@ -862,7 +862,8 @@ server's status and body.
 
 When every model fails, the run raises `NoModelAnsweredError`. Its text names the models in the
 order they were tried, each with the HTTP status and the provider's own message, or the error's
-text when there was no HTTP response:
+text when there was no HTTP response. A body with no message to read, such as an HTML page, gives
+`no readable message from the provider`:
 
 ```
 No model answered:

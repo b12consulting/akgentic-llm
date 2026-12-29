@@ -613,7 +613,8 @@ async def _run_react_agent(
     streamed: bool = False,
 ) -> tuple[str, _Recorder]:
     """Drive a real ``ReactAgent`` run whose HTTP client answers with ``respond``."""
-    _set_env(monkeypatch, {"OPENAI_API_KEY": "test-key", "ANTHROPIC_API_KEY": "test-key"})
+    keys = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
+    _set_env(monkeypatch, dict.fromkeys(keys, "test-key"))
     recorder = _Recorder(respond)
     client = _counting_client(recorder)
     monkeypatch.setattr("akgentic.llm.agent.create_http_client", lambda *_, **__: client)
@@ -687,6 +688,19 @@ async def test_a_failure_without_a_provider_message_still_gets_its_line(
         "No model answered:\n"
         "- gpt-4o (openai): Request timed out.\n"
         "- claude-opus-5-5 (anthropic): 502, no readable message from the provider"
+    )
+
+
+async def test_an_html_reply_to_google_is_not_quoted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """google-genai wraps a non-JSON reply as ``{"message": <the page>}``, a readable shape."""
+    config = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
+
+    with pytest.raises(NoModelAnsweredError) as caught:
+        await _run_react_agent(config, _always(502, b"<html>Bad Gateway</html>"), monkeypatch)
+
+    assert str(caught.value) == (
+        "No model answered:\n"
+        "- gemini-2.0-flash (google): 502, no readable message from the provider"
     )
 
 
