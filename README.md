@@ -70,9 +70,11 @@ call any LLM without coupling to a specific vendor or framework primitive.
   `body`, or `ContentFilterError` for an Azure content-filter refusal) instead of a bodiless
   connection error. An exhausted 429/5xx is likewise returned to the SDK with its body and
   surfaces as `ModelHTTPError`, so a fallback chain advances on it; a 429 whose body says
-  `insufficient_quota` is not retried. The OpenAI, Azure, Anthropic, NVIDIA and OpenRouter SDK
-  clients are built with `max_retries = 0` and the Google and Mistral clients do not retry, so
-  this transport is the only retry layer
+  `insufficient_quota` is not retried. `ModelHTTPError` is what the *model* raises: a `ReactAgent`
+  run raises `NoModelAnsweredError` from it, so a caller catching `ModelHTTPError` around a run
+  must catch `NoModelAnsweredError` instead (see [Fallback chain](#fallback-chain)). The OpenAI,
+  Azure, Anthropic, NVIDIA and OpenRouter SDK clients are built with `max_retries = 0` and the
+  Google and Mistral clients do not retry, so this transport is the only retry layer
 - **Context management** — `ContextManager` tracks message history across multiple `run()` calls,
   folds it into a summary on compaction or drops it outright on clear, and applies a sliding
   window (system messages always preserved) when a message cap is configured
@@ -857,6 +859,21 @@ A content-filter refusal is **not** an API failure and does not advance the chai
 raises pydantic-ai's `ContentFilterError` from the model that refused. Any other non-2xx status
 (400 schema error, 401, over-long context …) does advance it, as a `ModelHTTPError` carrying the
 server's status and body.
+
+When every model fails, the run raises `NoModelAnsweredError`. Its text names the models in the
+order they were tried, each with the HTTP status and the provider's own message, or the error's
+text when there was no HTTP response. A body with no message to read, such as an HTML page, gives
+`no readable message from the provider`:
+
+```
+No model answered:
+- gpt-4o (openai): 429, You have no credits remaining
+- claude-opus-5-5 (anthropic): 529, Overloaded
+```
+
+An agent without a chain raises the same error, with one line. The original stays on `__cause__`:
+the model's `ModelAPIError` (`ModelHTTPError` when there was a status), or for a chain pydantic-ai's
+`FallbackExceptionGroup`, with the provider errors in `exceptions`.
 
 Every entry is built eagerly, when the agent is constructed — not lazily, on the first failure. That
 is what makes a bad entry fail loudly and early, but it also means each entry's credentials and
@@ -2063,6 +2080,7 @@ src/akgentic/llm/
                     #   SystemPromptPartSnapshot, LlmContextCompactedEvent,
                     #   LlmContextClearedEvent, ToolCallEvent, ToolReturnEvent,
                     #   ContextObserver and EventMessage protocols
+    model_failure.py  # NoModelAnsweredError, describe_model_failure()
     pricing.py      # estimate_cost() (genai-prices), ModelUsage, RunUsageSummary,
                     #   AgentUsageSummary, aggregate_usage()
     output.py       # OUTPUT_TOOL_NAME, OUTPUT_TOOL_RULE

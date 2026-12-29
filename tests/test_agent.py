@@ -10,7 +10,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel, model_validator
 from pydantic_ai import BinaryContent
-from pydantic_ai.exceptions import UsageLimitExceeded, UserError
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    FallbackExceptionGroup,
+    ModelHTTPError,
+    UsageLimitExceeded,
+    UserError,
+)
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -22,6 +28,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.capabilities import AbstractCapability, WrapRunHandler
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.run import AgentRunResult
@@ -42,6 +49,7 @@ from akgentic.llm import (
     LimitRecoveryCapability,
     ModelConfig,
     ModelSwitchError,
+    NoModelAnsweredError,
     ReactAgent,
     ReactAgentConfig,
     RunUsageLimitError,
@@ -4429,3 +4437,121 @@ class TestReactAgentSwitchDoesNotSanitizeHistory:
         handed = seen[-1][: len(carried)]
         assert len(handed) == len(carried)
         assert all(a is b for a, b in zip(handed, carried, strict=True))
+
+
+class _ProviderNamedModel(FunctionModel):
+    """A ``FunctionModel`` with a chosen provider name, as a real provider's model has."""
+
+    def __init__(self, function: Any, model_name: str, provider: str) -> None:
+        super().__init__(function, model_name=model_name)
+        self._provider_name = provider
+
+    @property
+    def system(self) -> str:
+        return self._provider_name
+
+
+def _breaching_then_failing_model(model_name: str, provider: str) -> _ProviderNamedModel:
+    """Breaches ``tool_calls_limit=1`` while tools are offered; fails once they are gone."""
+
+    def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if info.function_tools:
+            cities = ("Paris", "Lyon")
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="weather_lookup", args={"city": c}) for c in cities]
+            )
+        raise ModelHTTPError(
+            status_code=503, model_name=model_name, body={"message": "The server is overloaded"}
+        )
+
+    return _ProviderNamedModel(stub, model_name, provider)
+
+
+class TestReactAgentNoModelAnswered:
+    """What a run raises when no model answers, and what it leaves alone."""
+
+    async def test_the_provider_is_the_one_of_the_model_that_ran(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tool switches the model mid-run; the line still names the model in flight.
+
+        Both roster entries share a model name, so reading the active model once the error
+        arrives would name the wrong provider rather than none.
+        """
+
+        def build(config: ModelConfig, http_client: Any = None) -> _ProviderNamedModel:
+            def stub(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                if len(messages) == 1:
+                    return ModelResponse(parts=[ToolCallPart(tool_name="flip_model", args={})])
+                raise ModelHTTPError(
+                    status_code=401, model_name=config.model, body={"message": "Bad key"}
+                )
+
+            return _ProviderNamedModel(stub, config.model, config.provider)
+
+        monkeypatch.setattr("akgentic.llm.agent.create_model", build)
+        azure = ModelConfig(provider="azure", model="gpt-4o")
+        agent = ReactAgent(
+            config=ReactAgentConfig(
+                model_cfg=[ModelConfig(provider="openai", model="gpt-4o"), azure]
+            )
+        )
+
+        @agent.tool
+        def flip_model(ctx: RunContext[None]) -> str:
+            """Switch the agent's model from inside the run."""
+            return model_roster_key(agent.switch_model(model_roster_key(azure)))
+
+        with pytest.raises(NoModelAnsweredError) as exc_info:
+            await agent.run("flip, then fail")
+
+        assert agent.active_model().provider == "azure", "the switch did happen"
+        assert str(exc_info.value) == "No model answered:\n- gpt-4o (openai): 401, Bad key"
+
+    @pytest.mark.parametrize(
+        "error",
+        [ContentFilterError("refused"), ValueError("the tool failed")],
+        ids=["content-filter", "plain-exception"],
+    )
+    async def test_an_error_that_is_not_a_model_failure_propagates_as_is(
+        self, error: Exception, minimal_config: ReactAgentConfig
+    ) -> None:
+        """The caller gets the very object that was raised, not a translation of it."""
+
+        def failing_tool() -> str:
+            """Fail."""
+            raise error
+
+        agent = ReactAgent(config=minimal_config, tools=[failing_tool])
+
+        with agent.pydantic_agent.override(model=_calling_model("failing_tool")):
+            with pytest.raises(type(error)) as exc_info:
+                await agent.run("call the tool")
+
+        assert exc_info.value is error
+
+    @pytest.mark.parametrize("chained", [False, True], ids=["single-model", "chain"])
+    async def test_a_conclusion_no_model_answers_surfaces_the_original_breach(
+        self, chained: bool
+    ) -> None:
+        """The breach wins inside ``run()``; a direct conclusion raises the model failure."""
+        first = _breaching_then_failing_model("gpt-4o", "openai")
+        second = _breaching_then_failing_model("claude-opus-5-5", "anthropic")
+        agent = ReactAgent(config=_recovery_config(tool_calls_limit=1), tools=[weather_lookup])
+        # Not `override(model=...)`: it would replace the model whose provider is printed.
+        agent._model = FallbackModel(first, second) if chained else first
+
+        with pytest.raises(RunUsageLimitError) as breach:
+            await agent.run("do the thing")
+        with pytest.raises(NoModelAnsweredError) as failure:
+            await agent.conclude_without_tools("wrap it up")
+
+        assert isinstance(breach.value.__cause__, UsageLimitExceeded)
+        assert str(breach.value) == str(breach.value.__cause__)
+        lines = ["No model answered:", "- gpt-4o (openai): 503, The server is overloaded"]
+        if chained:
+            lines.append("- claude-opus-5-5 (anthropic): 503, The server is overloaded")
+        assert str(failure.value) == "\n".join(lines)
+        assert isinstance(
+            failure.value.__cause__, FallbackExceptionGroup if chained else ModelHTTPError
+        )

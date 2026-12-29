@@ -23,6 +23,7 @@ def test_no_unexpected_exports():
         "context",
         "event",
         "loadtest",
+        "model_failure",
         "output",
         "pricing",
         "prompts",
@@ -52,6 +53,7 @@ def test_key_exports_present():
     assert hasattr(akgentic.llm, "UsageLimitError")
     assert hasattr(akgentic.llm, "RunUsageLimitError")
     assert hasattr(akgentic.llm, "AgentUsageLimitError")
+    assert hasattr(akgentic.llm, "NoModelAnsweredError")
 
     # Context
     assert hasattr(akgentic.llm, "ContextManager")

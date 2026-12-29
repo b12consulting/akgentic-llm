@@ -11,7 +11,7 @@ make the body buffering under test a no-op that no assertion can see.
 
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from types import TracebackType
 from typing import Self
 
@@ -19,9 +19,13 @@ import httpx2
 import openai
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.capabilities import AbstractCapability, ProcessEventStream
+from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError, ModelHTTPError
+from pydantic_ai.messages import AgentStreamEvent
 from pydantic_ai.retries import AsyncHTTPX2TenacityTransport
+from pydantic_ai.tools import RunContext
 
+from akgentic.llm import NoModelAnsweredError, ReactAgent, ReactAgentConfig
 from akgentic.llm.config import ModelConfig
 from akgentic.llm.providers import (
     _BufferErrorBody,
@@ -545,3 +549,168 @@ async def test_async_with_reaches_the_base_transport() -> None:
         assert isinstance(client, httpx2.AsyncClient)
 
     assert spy.calls == ["enter", "exit"]
+
+
+# ---------------------------------------------------------------------------
+# A run no model answered names each model and its cause (Story 36.1)
+# ---------------------------------------------------------------------------
+
+_ANTHROPIC_OVERLOADED_BODY = {
+    "type": "error",
+    "error": {"type": "overloaded_error", "message": "Overloaded"},
+}
+
+_OPENAI_MODEL = ModelConfig(provider="openai", model="gpt-4o")
+# `max_tokens` is low on purpose: with a high limit pydantic-ai streams every Anthropic request.
+_ANTHROPIC_MODEL = ModelConfig(provider="anthropic", model="claude-opus-5-5", max_tokens=1024)
+_CHAIN = _OPENAI_MODEL.model_copy(update={"fallback_models": [_ANTHROPIC_MODEL]})
+
+_OPENAI_LINE = f"- gpt-4o (openai): 429, {_QUOTA_MESSAGE}"
+_ANTHROPIC_LINE = "- claude-opus-5-5 (anthropic): 529, Overloaded"
+
+
+def _by_provider(openai: _Handler, anthropic: _Handler) -> _Handler:
+    """A handler answering each provider of ``_CHAIN`` with its own response."""
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/responses"):
+            return openai(request)
+        assert request.url.path.endswith("/v1/messages")
+        return anthropic(request)
+
+    return respond
+
+
+def _anthropic_answer(request: httpx2.Request) -> httpx2.Response:
+    """A minimal valid Anthropic Messages API response."""
+    body = {
+        "id": "msg-1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "content": [{"type": "text", "text": "fallback ok"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 3, "output_tokens": 1},
+    }
+    return httpx2.Response(200, json=body, request=request)
+
+
+_out_of_credits = _always_json(429, _QUOTA_BODY)
+_overloaded = _always_json(529, _ANTHROPIC_OVERLOADED_BODY)
+
+
+async def _ignore_events(ctx: RunContext[None], events: AsyncIterable[AgentStreamEvent]) -> None:
+    async for _ in events:
+        pass
+
+
+async def _run_react_agent(
+    config: ModelConfig,
+    respond: _Handler,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    streamed: bool = False,
+) -> tuple[str, _Recorder]:
+    """Drive a real ``ReactAgent`` run whose HTTP client answers with ``respond``."""
+    keys = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
+    _set_env(monkeypatch, dict.fromkeys(keys, "test-key"))
+    recorder = _Recorder(respond)
+    client = _counting_client(recorder)
+    monkeypatch.setattr("akgentic.llm.agent.create_http_client", lambda *_, **__: client)
+    capabilities: list[AbstractCapability[None]] = (
+        [ProcessEventStream(_ignore_events)] if streamed else []
+    )
+    agent = ReactAgent(ReactAgentConfig(model_cfg=config), capabilities=capabilities)
+    try:
+        return await agent.run("hi"), recorder
+    finally:
+        await agent.aclose()
+        # Every request asks for a stream exactly when the test says so.
+        assert all(
+            bool(json.loads(request.content).get("stream")) is streamed
+            for request in recorder.requests
+        )
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "streamed-requests"])
+async def test_an_exhausted_chain_names_each_model_and_its_cause(
+    streamed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One line per model, in the order tried, from an unwrapped and an enveloped body."""
+    respond = _by_provider(_out_of_credits, _overloaded)
+
+    with pytest.raises(NoModelAnsweredError) as caught:
+        await _run_react_agent(_CHAIN, respond, monkeypatch, streamed=streamed)
+
+    assert str(caught.value) == f"No model answered:\n{_OPENAI_LINE}\n{_ANTHROPIC_LINE}"
+    assert isinstance(caught.value, RuntimeError)
+    group = caught.value.__cause__
+    assert isinstance(group, FallbackExceptionGroup)
+    assert all(isinstance(error, ModelHTTPError) for error in group.exceptions)
+    assert [error.status_code for error in group.exceptions] == [429, 529]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "streamed-requests"])
+@pytest.mark.parametrize(
+    ("config", "status", "line"),
+    [(_OPENAI_MODEL, 429, _OPENAI_LINE), (_ANTHROPIC_MODEL, 529, _ANTHROPIC_LINE)],
+    ids=["openai", "anthropic"],
+)
+async def test_a_single_model_gives_the_same_line_as_in_a_chain(
+    config: ModelConfig,
+    status: int,
+    line: str,
+    streamed: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a chain: the same title, the same line, and the model's own error as the cause."""
+    respond = _by_provider(_out_of_credits, _overloaded)
+
+    with pytest.raises(NoModelAnsweredError) as caught:
+        await _run_react_agent(config, respond, monkeypatch, streamed=streamed)
+
+    assert str(caught.value) == f"No model answered:\n{line}"
+    assert isinstance(caught.value.__cause__, ModelHTTPError)
+    assert caught.value.__cause__.status_code == status
+
+
+async def test_a_failure_without_a_provider_message_still_gets_its_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timeout has no status and an HTML page no message; neither page nor class name leaks."""
+    respond = _by_provider(_read_timeout, _always(502, b"<html>Bad Gateway</html>"))
+
+    with pytest.raises(NoModelAnsweredError) as caught:
+        await _run_react_agent(_CHAIN, respond, monkeypatch)
+
+    assert str(caught.value) == (
+        "No model answered:\n"
+        "- gpt-4o (openai): Request timed out.\n"
+        "- claude-opus-5-5 (anthropic): 502, no readable message from the provider"
+    )
+
+
+async def test_an_html_reply_to_google_is_not_quoted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """google-genai wraps a non-JSON reply as ``{"message": <the page>}``, a readable shape."""
+    config = ModelConfig(provider="google-gla", model="gemini-2.0-flash")
+
+    with pytest.raises(NoModelAnsweredError) as caught:
+        await _run_react_agent(config, _always(502, b"<html>Bad Gateway</html>"), monkeypatch)
+
+    assert str(caught.value) == (
+        "No model answered:\n"
+        "- gemini-2.0-flash (google): 502, no readable message from the provider"
+    )
+
+
+async def test_a_chain_whose_second_model_answers_returns_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is raised while a model of the chain still answers."""
+    respond = _by_provider(_out_of_credits, _anthropic_answer)
+
+    output, recorder = await _run_react_agent(_CHAIN, respond, monkeypatch)
+
+    assert output == "fallback ok"
+    assert len(recorder.requests) == 2
